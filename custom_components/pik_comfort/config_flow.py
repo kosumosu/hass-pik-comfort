@@ -269,6 +269,37 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
             },
         )
 
+    async def async_step_reconfigure(
+        self, user_input: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Change the cosmetic device name sent with support tickets."""
+        entry = self._get_reconfigure_entry()
+        errors = {}
+
+        if user_input is not None:
+            device_name = (user_input.get(CONF_DEVICE_NAME) or "").strip()
+            if len(device_name) < 3:
+                errors[CONF_DEVICE_NAME] = "device_name_invalid"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={CONF_DEVICE_NAME: device_name},
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_DEVICE_NAME,
+                        default=(user_input or {}).get(CONF_DEVICE_NAME)
+                        or entry.data.get(CONF_DEVICE_NAME),
+                    ): cv.string,
+                }
+            ),
+            errors=errors,
+        )
+
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> Dict[str, Any]:

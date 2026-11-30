@@ -11,6 +11,7 @@
             "request_error": "Request error: {error_message}",
             "unknown_error": "Unknown error: {error_message}",
             "token_ttl_invalid": "Token lifetime must be a positive number of seconds.",
+            "device_name_invalid": "Device name must be at least 3 characters long.",
             "password_or_token_required": "Enter either a password or an authentication token, not both and not neither."
         },
         "step": {
@@ -39,6 +40,13 @@
                 },
                 "description": "The authentication token for {phone_number} is no longer valid.\n\nEnter the account password to get a new token, or paste a token you already have. Fill in exactly one of the two fields. The password is never stored.",
                 "title": "Re-authenticate"
+            },
+            "reconfigure": {
+                "data": {
+                    "device_name": "Device name"
+                },
+                "description": "The device name is only used in the technical details of support tickets. It does not affect authorization or data updates.",
+                "title": "Device settings"
             }
         },
         "abort": {
