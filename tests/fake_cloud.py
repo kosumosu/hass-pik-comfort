@@ -50,6 +50,7 @@ class FakePikCloud:
                 "method": request.method,
                 "path": request.path,
                 "authorization": request.headers.get("Authorization"),
+                "headers": dict(request.headers),
             }
         )
 

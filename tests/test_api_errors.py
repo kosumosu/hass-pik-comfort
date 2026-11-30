@@ -18,17 +18,14 @@ from .fake_cloud import FakePikCloud
 
 
 @pytest.fixture
-async def api(pik_cloud, pik_credentials: Credentials):
+async def api(pik_cloud, pik_credentials: Credentials, pik_session):
     """Return an API client pointed at the fake cloud."""
-    api_object = PikComfortAPI(
+    return PikComfortAPI(
         username=pik_credentials.phone,
         token=pik_credentials.token,
         device_name=pik_credentials.device_name,
+        session=pik_session,
     )
-    try:
-        yield api_object
-    finally:
-        await api_object.async_close()
 
 
 @pytest.mark.fake_cloud
@@ -96,6 +93,25 @@ async def test_submit_readings_reports_auth_error(pik_cloud, api):
 
     with pytest.raises(PikComfortAuthError):
         await meter.async_submit_readings(1.0)
+
+
+@pytest.mark.fake_cloud
+async def test_requests_look_like_the_android_app(pik_cloud, api):
+    """The cloud must see the official app, not Home Assistant."""
+    await api.async_update_info()
+
+    dashboard_requests = [
+        request
+        for request in pik_cloud.requests
+        if request["path"] == "/api/v20/aggregate/dashboard/"
+    ]
+    assert dashboard_requests
+    headers = dashboard_requests[-1]["headers"]
+
+    assert headers["User-Agent"] == "okhttp/4.4.1"
+    assert headers["X-Source"] == "Android"
+    assert headers["Origin"] == "https://new.pik-comfort.ru/"
+    assert headers["Authorization"] == f"Token {api.token}"
 
 
 def test_is_auth_error():

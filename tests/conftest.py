@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from homeassistant.const import CONF_TOKEN
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.pik_comfort.api import PikComfortAPI
@@ -131,8 +132,15 @@ def pik_credentials(cloud_mode: str, pik_cloud: Any) -> Credentials:
 
 
 @pytest.fixture
+async def pik_session(hass):
+    """Return the Home Assistant shared aiohttp session."""
+    return async_get_clientsession(hass)
+
+
+@pytest.fixture
 async def pik_token(
     pik_credentials: Credentials,
+    pik_session,
 ) -> str:
     """Return a valid auth token, authenticating on demand in real mode."""
     if pik_credentials.token:
@@ -141,13 +149,14 @@ async def pik_token(
     if not pik_credentials.password:
         pytest.skip("PIK_COMFORT_PASSWORD is required to obtain a token")
 
-    async with PikComfortAPI(
+    api_object = PikComfortAPI(
         username=pik_credentials.phone,
         device_name=pik_credentials.device_name,
-    ) as api_object:
-        await api_object.async_authenticate(pik_credentials.password)
-        assert api_object.token
-        return api_object.token
+        session=pik_session,
+    )
+    await api_object.async_authenticate(pik_credentials.password)
+    assert api_object.token
+    return api_object.token
 
 
 @pytest.fixture

@@ -97,6 +97,14 @@ class PikComfortAPI:
     BASE_PIK_URL: ClassVar[str] = os.environ.get(
         "PIK_COMFORT_BASE_URL", "https://new-api.pik-software.ru"
     )
+    # The cloud expects requests from the official Android app. These headers
+    # are sent with every request because the aiohttp session is shared with
+    # Home Assistant and must keep its own defaults.
+    APP_HEADERS: ClassVar[Mapping[str, str]] = {
+        "X-Source": "Android",
+        aiohttp.hdrs.USER_AGENT: "okhttp/4.4.1",
+        "Origin": ORIGIN_PIK_URL,
+    }
 
     def __init__(
             self,
@@ -104,6 +112,7 @@ class PikComfortAPI:
             token: Optional[str] = None,
             authentication_ttl: int = 31536000,
             *,
+            session: aiohttp.ClientSession,
             device_name: Optional[str] = None,
             version_name: str = DEFAULT_VERSION_NAME,
             version_code: int = DEFAULT_VERSION_CODE,
@@ -123,19 +132,9 @@ class PikComfortAPI:
         self._user_id: Optional[str] = None
         self._classifiers: Optional[List[TicketClassifier]] = None
 
-        self._session = aiohttp.ClientSession(
-            headers={
-                "X-Source": "Android",
-                aiohttp.hdrs.USER_AGENT: "okhttp/4.4.1",
-                "Origin": self.ORIGIN_PIK_URL,
-            }
-        )
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        await self._session.__aexit__(exc_type, exc_val, exc_tb)
+        # The session is owned by Home Assistant (or by the caller in tests
+        # and scripts) and must not be closed by this object.
+        self._session = session
 
     def __repr__(self) -> str:
         return (
@@ -149,10 +148,6 @@ class PikComfortAPI:
         return f"{self.__class__.__name__}({self.username}, {self.is_authenticated})"
 
     @property
-    def session(self) -> aiohttp.ClientSession:
-        return self._session
-
-    @property
     def classifiers(self) -> Optional[List["TicketClassifier"]]:
         return self._classifiers
 
@@ -163,9 +158,6 @@ class PikComfortAPI:
     @property
     def info(self) -> Optional["InfoResult"]:
         return self._info
-
-    async def async_close(self) -> None:
-        await self._session.close()
 
     @staticmethod
     async def _read_body(response: aiohttp.ClientResponse) -> Any:
@@ -195,19 +187,18 @@ class PikComfortAPI:
         if action_title is None:
             action_title = f"request to {full_url}"
 
-        if authenticated is not False:
-            if self.is_authenticated:
-                headers = CIMultiDict(
-                    {aiohttp.hdrs.AUTHORIZATION: "Token " + self.token}
-                )
-                if "headers" in kwargs:
-                    headers.update(kwargs["headers"])
-                kwargs["headers"] = headers
-            elif authenticated is True:
-                _LOGGER.error(
-                    f"[{self}] Account is not authenticated during {action_title}"
-                )
-                raise PikComfortException("Account is not authenticated")
+        if authenticated is True and not self.is_authenticated:
+            _LOGGER.error(
+                f"[{self}] Account is not authenticated during {action_title}"
+            )
+            raise PikComfortException("Account is not authenticated")
+
+        headers = CIMultiDict(self.APP_HEADERS)
+        if authenticated is not False and self.is_authenticated:
+            headers[aiohttp.hdrs.AUTHORIZATION] = "Token " + self.token
+        if "headers" in kwargs:
+            headers.update(kwargs["headers"])
+        kwargs["headers"] = headers
 
         if method is None:
             if "data" in kwargs or "json" in kwargs:

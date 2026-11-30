@@ -13,6 +13,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_BASE, CONF_SCAN_INTERVAL, CONF_TOKEN, CONF_PASSWORD
 from homeassistant.data_entry_flow import FlowHandler
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from custom_components.pik_comfort import mask_username
 from custom_components.pik_comfort.api import (
@@ -122,16 +123,17 @@ class _WithOTPInput(FlowHandler, ABC):
                 errors[CONF_TOKEN_TTL] = "token_ttl_invalid"
             else:
                 try:
-                    async with PikComfortAPI(
+                    api_object = PikComfortAPI(
                         username=phone_number,
                         device_name=self._device_name,
-                    ) as api_object:
-                        await api_object.async_authenticate(
-                            user_input[CONF_PASSWORD],
-                            ttl=ttl,
-                        )
-                        self._auth_token = api_object.token
-                        return self._create_entry()
+                        session=async_get_clientsession(self.hass),
+                    )
+                    await api_object.async_authenticate(
+                        user_input[CONF_PASSWORD],
+                        ttl=ttl,
+                    )
+                    self._auth_token = api_object.token
+                    return self._create_entry()
                 except BaseException as error:
                     intl_error_string, error_message, error_code = _handle_exception(
                         phone_number, error
@@ -168,20 +170,21 @@ class _WithOTPInput(FlowHandler, ABC):
         phone_number, auth_token = self._phone_number, self._auth_token
         log_prefix = f"[{mask_username(phone_number)}] "
 
-        async with PikComfortAPI(username=phone_number, token=auth_token) as api_object:
-            if not api_object.is_authenticated:
-                _LOGGER.debug(
-                    f"[{mask_username(phone_number)}] "
-                    f"Запрос ввода пароля"
-                )
+        api_object = PikComfortAPI(
+            username=phone_number,
+            token=auth_token,
+            session=async_get_clientsession(self.hass),
+        )
+        if not api_object.is_authenticated:
+            _LOGGER.debug(f"[{mask_username(phone_number)}] " f"Запрос ввода пароля")
 
-                return await self.async_step_password_input()
+            return await self.async_step_password_input()
 
-            _LOGGER.debug(
-                log_prefix + "Попытка авторизации с помощью "
-                "введённого токена авторизации"
-            )
-            await api_object.async_update_info()
+        _LOGGER.debug(
+            log_prefix + "Попытка авторизации с помощью "
+            "введённого токена авторизации"
+        )
+        await api_object.async_update_info()
 
         _LOGGER.debug(log_prefix + "Авторизация успешна, сохранение данных")
 
@@ -384,19 +387,20 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         ttl: Optional[int] = None,
     ) -> str:
         """Exchange a password for a fresh token, or verify a provided token."""
-        async with PikComfortAPI(
+        api_object = PikComfortAPI(
             username=self._phone_number,
             token=auth_token,
             device_name=self._device_name,
-        ) as api_object:
-            if password is not None:
-                await api_object.async_authenticate(password, ttl=ttl)
-                assert api_object.token is not None
-                return api_object.token
+            session=async_get_clientsession(self.hass),
+        )
+        if password is not None:
+            await api_object.async_authenticate(password, ttl=ttl)
+            assert api_object.token is not None
+            return api_object.token
 
-            assert auth_token is not None
-            await api_object.async_update_info()
-            return auth_token
+        assert auth_token is not None
+        await api_object.async_update_info()
+        return auth_token
 
     @staticmethod
     def async_get_options_flow(

@@ -23,6 +23,7 @@ from homeassistant.const import CONF_SCAN_INTERVAL, CONF_TOKEN, CONF_USERNAME
 from homeassistant.core import ServiceCall, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from custom_components.pik_comfort.api import (
@@ -379,6 +380,7 @@ async def async_setup_entry(
     api_object = PikComfortAPI(
         username=phone_number,
         token=auth_token,
+        session=async_get_clientsession(hass),
         device_name=device_name,
     )
 
@@ -387,7 +389,6 @@ async def async_setup_entry(
 
     except PikComfortException as error:
         _LOGGER.error(log_prefix + f"Ошибка при получении данных: {error}")
-        await api_object.async_close()
         if is_auth_error(error):
             raise ConfigEntryAuthFailed(str(error)) from error
         raise ConfigEntryNotReady(f"{error}")
@@ -446,7 +447,7 @@ async def async_unload_entry(
         hass.data[DATA_UPDATE_ROUTINES].pop(entry_id)[1]()
 
         # Close API object
-        await hass.data[DOMAIN].pop(entry_id).async_close()
+        hass.data[DOMAIN].pop(entry_id)
 
         # Remove final configuration from entry
         hass.data[DATA_FINAL_CONFIG].pop(entry_id)
