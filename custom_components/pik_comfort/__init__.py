@@ -138,8 +138,11 @@ async def async_migrate_entry(
     if config_entry.version < 4:
         data[CONF_SCAN_INTERVAL] = DEFAULT_SCAN_INTERVAL
 
-    config_entry.version = PikComfortConfigFlow.VERSION
-    hass.config_entries.async_update_entry(config_entry, data=data)
+    hass.config_entries.async_update_entry(
+        config_entry,
+        version=PikComfortConfigFlow.VERSION,
+        data=data,
+    )
 
     return True
 
