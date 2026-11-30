@@ -78,7 +78,6 @@ CONF_SERVICE_CHARGES: Final = "service_charges"
 CONF_LAST_PAYMENT: Final = "last_payment"
 CONF_METERS: Final = "meters"
 CONF_NAME_FORMAT: Final = "name_format"
-CONF_USER_AGENT: Final = "user_agent"
 
 DATA_API_OBJECTS: Final = DOMAIN + "_api_objects"
 DATA_ENTITIES: Final = DOMAIN + "_entities"

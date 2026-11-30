@@ -57,7 +57,6 @@ from custom_components.pik_comfort.const import (
     CONF_NAME_FORMAT,
     CONF_PHONE_NUMBER,
     CONF_SDK_VERSION,
-    CONF_USER_AGENT,
     DATA_ENTITIES,
     DATA_FINAL_CONFIG,
     DATA_PLATFORM_ENTITY_REGISTRARS,
