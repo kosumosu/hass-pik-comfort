@@ -14,20 +14,20 @@
   "is_active": true,
   "is_moe": false,
   "is_prepaid": false,
-  "next_receipt_date": 1767225600,
+  "next_receipt_date": "2026-01-05",
   "is_partial_pay_available": true,
   "pay_methods_available": [
     "card"
   ],
-  "terminal_key": "test-terminal",
+  "terminal_key": null,
   "available_services": [
     "cold_water"
   ],
   "tickets_count": 1,
   "tickets_are_viewed": false,
   "pik_rent_available": false,
-  "final_payment_date": 1767225600,
-  "final_reading_date": 1767225600,
+  "final_payment_date": "2025-12-15",
+  "final_reading_date": "2026-01-20",
   "chat_state": 0,
   "chat_schedule_description": "09:00-18:00",
   "emergency_phone_number": null,

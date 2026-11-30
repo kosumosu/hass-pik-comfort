@@ -1,7 +1,10 @@
 {
   "count": 1,
-  "next": null,
-  "previous": null,
+  "pages": 1,
+  "page_size": 500,
+  "page": 1,
+  "page_next": null,
+  "page_previous": null,
   "results": [
     {
       "_uid": "classifier-0001",
@@ -11,7 +14,9 @@
       "created": "2026-01-01T00:00:00+03:00",
       "updated": "2026-01-01T00:00:00+03:00",
       "parent": "classifier-0001",
-      "hint": null
+      "hint": null,
+      "is_accident": false,
+      "is_entrance_required": false
     }
   ]
 }
