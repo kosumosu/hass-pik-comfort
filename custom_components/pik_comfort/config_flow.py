@@ -1,7 +1,6 @@
 import logging
 import re
 from abc import ABC, abstractmethod
-from collections import ChainMap
 from time import time
 from typing import Any, ClassVar, Dict, Final, Mapping, Optional, Tuple
 
@@ -192,7 +191,7 @@ class _WithOTPInput(FlowHandler, ABC):
 class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
     """Configuration flow for the `pik_comfort` integration"""
 
-    VERSION: ClassVar[int] = 4
+    VERSION: ClassVar[int] = 5
 
     def __init__(self) -> None:
         super().__init__()
@@ -210,7 +209,6 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
                 CONF_PHONE_NUMBER: phone_number,
                 CONF_TOKEN: auth_token,
                 CONF_DEVICE_NAME: self._device_name,
-                CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
             },
         )
 
@@ -408,22 +406,35 @@ class PikComfortOptionsFlow(OptionsFlowWithReload, _WithOTPInput):
     def __init__(self, config_entry: ConfigEntry) -> None:
         super().__init__()
 
-        data = ChainMap(config_entry.options, config_entry.data)
-
-        self._device_name: str = data[CONF_DEVICE_NAME]
-        self._phone_number: str = data[CONF_PHONE_NUMBER]
-        self._auth_token: str = data[CONF_TOKEN]
-        self._scan_interval: float = data[CONF_SCAN_INTERVAL]
+        self._device_name: str = config_entry.data[CONF_DEVICE_NAME]
+        self._phone_number: str = config_entry.data[CONF_PHONE_NUMBER]
+        self._auth_token: str = config_entry.data[CONF_TOKEN]
+        self._scan_interval: int = config_entry.options.get(
+            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+        )
 
     def _create_entry(self) -> Dict[str, Any]:
-        return self.async_create_entry(
-            title="",
-            data={
-                CONF_DEVICE_NAME: self._device_name,
-                CONF_TOKEN: self._auth_token,
-                CONF_SCAN_INTERVAL: self._scan_interval,
-            },
+        entry = self.config_entry
+        options = (
+            {}
+            if self._scan_interval == DEFAULT_SCAN_INTERVAL
+            else {CONF_SCAN_INTERVAL: self._scan_interval}
         )
+
+        data = dict(entry.data)
+        data[CONF_DEVICE_NAME] = self._device_name
+        data[CONF_TOKEN] = self._auth_token
+        data_changed = data != entry.data
+        self.hass.config_entries.async_update_entry(entry, data=data)
+
+        result = self.async_create_entry(title="", data=options)
+
+        # OptionsFlowWithReload only reloads when the options change. The token
+        # and device name live in entry data, so reload explicitly for them.
+        if data_changed and options == entry.options:
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+
+        return result
 
     async def async_step_init(
         self, user_input: Optional[Dict[str, Any]] = None
@@ -434,7 +445,9 @@ class PikComfortOptionsFlow(OptionsFlowWithReload, _WithOTPInput):
         if user_input:
             auth_token = user_input[CONF_TOKEN]
 
-            self._scan_interval = user_input[CONF_SCAN_INTERVAL].total_seconds()
+            self._scan_interval = int(
+                user_input[CONF_SCAN_INTERVAL].total_seconds()
+            )
             self._device_name = user_input[CONF_DEVICE_NAME]
             self._auth_token = (
                 None if user_input.get(CONF_REQUEST_NEW_TOKEN) else auth_token

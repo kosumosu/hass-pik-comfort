@@ -13,7 +13,6 @@ __all__ = (
 import asyncio
 import logging
 import re
-from collections import ChainMap
 from functools import partial
 from typing import Dict, Final, List, Mapping, Optional
 
@@ -114,12 +113,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType):
 async def async_migrate_entry(
     hass: HomeAssistant, config_entry: config_entries.ConfigEntry
 ) -> bool:
+    from custom_components.pik_comfort.config_flow import PikComfortConfigFlow
+
+    if config_entry.version >= PikComfortConfigFlow.VERSION:
+        return True
+
     if config_entry.version > 1:
         phone_number = config_entry.data[CONF_PHONE_NUMBER]
     else:
         phone_number = config_entry.data[CONF_USERNAME]
-
-    from custom_components.pik_comfort.config_flow import PikComfortConfigFlow
 
     log_prefix = f"[{mask_username(phone_number)}] "
     _LOGGER.info(
@@ -128,19 +130,41 @@ async def async_migrate_entry(
     )
 
     data = dict(config_entry.data)
+    options = dict(config_entry.options)
     if config_entry.version < 2:
         data[CONF_PHONE_NUMBER] = data.pop(CONF_USERNAME)
 
     if config_entry.version < 3:
         data[CONF_DEVICE_NAME] = get_random_device_name()
 
-    if config_entry.version < 4:
-        data[CONF_SCAN_INTERVAL] = DEFAULT_SCAN_INTERVAL
+    if config_entry.version < 5:
+        # Older options flows stored the token and device name in options.
+        # Setup merged options over data, so keep that precedence.
+        for key in (CONF_PHONE_NUMBER, CONF_TOKEN, CONF_DEVICE_NAME):
+            if key in options:
+                data[key] = options[key]
+
+        scan_interval = options.get(
+            CONF_SCAN_INTERVAL,
+            data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+        )
+
+        data = {
+            CONF_PHONE_NUMBER: data[CONF_PHONE_NUMBER],
+            CONF_TOKEN: data[CONF_TOKEN],
+            CONF_DEVICE_NAME: data[CONF_DEVICE_NAME],
+        }
+        options = (
+            {}
+            if scan_interval == DEFAULT_SCAN_INTERVAL
+            else {CONF_SCAN_INTERVAL: scan_interval}
+        )
 
     hass.config_entries.async_update_entry(
         config_entry,
         version=PikComfortConfigFlow.VERSION,
         data=data,
+        options=options,
     )
 
     return True
@@ -336,12 +360,16 @@ async def async_service_search_ticket_classifiers(
 async def async_setup_entry(
     hass: HomeAssistant, config_entry: config_entries.ConfigEntry
 ):
-    username = config_entry.data[CONF_PHONE_NUMBER]
+    data = config_entry.data
+    username = data[CONF_PHONE_NUMBER]
     entry_id = config_entry.entry_id
     log_prefix = f"[{mask_username(username)}] "
     hass_data = hass.data
-    user_cfg = ChainMap(config_entry.options, config_entry.data)
-    phone_number, auth_token = user_cfg[CONF_PHONE_NUMBER], user_cfg[CONF_TOKEN]
+    phone_number, auth_token = data[CONF_PHONE_NUMBER], data[CONF_TOKEN]
+    device_name = data[CONF_DEVICE_NAME]
+    scan_interval = config_entry.options.get(
+        CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+    )
 
     _LOGGER.info(log_prefix + f"Применение конфигурационной записи")
 
@@ -350,7 +378,7 @@ async def async_setup_entry(
     api_object = PikComfortAPI(
         username=phone_number,
         token=auth_token,
-        device_name=user_cfg[CONF_DEVICE_NAME],
+        device_name=device_name,
     )
 
     try:
@@ -364,9 +392,11 @@ async def async_setup_entry(
         raise ConfigEntryNotReady(f"{error}")
 
     # Create placeholders
+    final_config = dict(data)
+    final_config[CONF_SCAN_INTERVAL] = scan_interval
     hass_data.setdefault(DOMAIN, {})[entry_id] = api_object
     hass_data.setdefault(DATA_ENTITIES, {})[entry_id] = {}
-    hass_data.setdefault(DATA_FINAL_CONFIG, {})[entry_id] = user_cfg
+    hass_data.setdefault(DATA_FINAL_CONFIG, {})[entry_id] = final_config
     hass_data.setdefault(DATA_PLATFORM_ENTITY_REGISTRARS, {})[entry_id] = {}
     hass_data.setdefault(DATA_UPDATE_ROUTINES, {})
 

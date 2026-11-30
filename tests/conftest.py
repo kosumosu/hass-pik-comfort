@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from homeassistant.const import CONF_SCAN_INTERVAL, CONF_TOKEN
+from homeassistant.const import CONF_TOKEN
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.pik_comfort.api import PikComfortAPI
@@ -23,8 +23,6 @@ from custom_components.pik_comfort.const import (
     DOMAIN,
 )
 from tests.fake_cloud import FakePikCloud
-
-DEFAULT_SCAN_INTERVAL = 3600
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -162,7 +160,6 @@ def entry_data(
         CONF_PHONE_NUMBER: pik_credentials.phone,
         CONF_TOKEN: pik_token,
         CONF_DEVICE_NAME: pik_credentials.device_name,
-        CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
     }
 
 
@@ -172,7 +169,7 @@ def mock_config_entry(entry_data: dict[str, Any]) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
         title="PIK Comfort test",
-        version=4,
+        version=5,
         data=entry_data,
     )
 

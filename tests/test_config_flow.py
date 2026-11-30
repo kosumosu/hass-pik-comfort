@@ -20,6 +20,7 @@ from custom_components.pik_comfort.const import (
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
     DATA_FINAL_CONFIG,
+    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MIN_SCAN_INTERVAL,
 )
@@ -84,6 +85,8 @@ async def test_full_config_flow_with_password(
     assert result["data"][CONF_TOKEN]
     assert CONF_PASSWORD not in result["data"]
     assert result["data"][CONF_DEVICE_NAME] == "pytest-device"
+    assert CONF_SCAN_INTERVAL not in result["data"]
+    assert result["options"] == {}
 
 
 async def test_password_form_is_json_serializable(
@@ -326,8 +329,8 @@ async def test_options_flow_updates_entry(
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert mock_config_entry.options[CONF_DEVICE_NAME] == "pytest-device-renamed"
-    assert mock_config_entry.options["scan_interval"] == 120
+    assert mock_config_entry.data[CONF_DEVICE_NAME] == "pytest-device-renamed"
+    assert mock_config_entry.options[CONF_SCAN_INTERVAL] == 120
     assert CONF_PHONE_NUMBER not in mock_config_entry.options
 
 
@@ -355,11 +358,43 @@ async def test_options_flow_reloads_loaded_entry(
     await hass.async_block_till_done()
 
     assert mock_config_entry.state is ConfigEntryState.LOADED
-    assert mock_config_entry.options[CONF_DEVICE_NAME] == "pytest-device-renamed"
+    assert mock_config_entry.data[CONF_DEVICE_NAME] == "pytest-device-renamed"
     assert mock_config_entry.options[CONF_SCAN_INTERVAL] == 120
     final_config = hass.data[DATA_FINAL_CONFIG][mock_config_entry.entry_id]
     assert final_config[CONF_SCAN_INTERVAL] == 120
     assert final_config[CONF_DEVICE_NAME] == "pytest-device-renamed"
+
+
+async def test_options_flow_reloads_on_data_only_change(
+    hass, pik_cloud, mock_config_entry
+):
+    """Renaming the device reloads the entry even when options do not change."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_DEVICE_NAME: "pytest-device-renamed",
+            "scan_interval": {"hours": 24},
+        },
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.data[CONF_DEVICE_NAME] == "pytest-device-renamed"
+    # A default interval must not be stored at all.
+    assert mock_config_entry.options == {}
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    final_config = hass.data[DATA_FINAL_CONFIG][mock_config_entry.entry_id]
+    assert final_config[CONF_DEVICE_NAME] == "pytest-device-renamed"
+    assert final_config[CONF_SCAN_INTERVAL] == DEFAULT_SCAN_INTERVAL
 
 
 async def test_options_flow_rejects_too_low_interval(
@@ -416,7 +451,7 @@ async def test_options_flow_can_request_new_token(
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert mock_config_entry.options[CONF_TOKEN]
+    assert mock_config_entry.data[CONF_TOKEN]
 
     # OptionsFlowWithReload reloads the entry once the flow finishes.
     await hass.async_block_till_done()

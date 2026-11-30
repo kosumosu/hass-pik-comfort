@@ -154,7 +154,7 @@ async def test_services_are_registered(hass, pik_cloud, mock_config_entry):
         assert hass.services.has_service(DOMAIN, "push_readings")
 
 
-@pytest.mark.parametrize("version", [1, 2, 3])
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
 async def test_migrate_entry(hass, version: int):
     """Older config entries are migrated to the current schema."""
     from pytest_homeassistant.common import MockConfigEntry
@@ -169,15 +169,77 @@ async def test_migrate_entry(hass, version: int):
         data[CONF_PHONE_NUMBER] = phone_number
     if version >= 3:
         data[CONF_DEVICE_NAME] = "existing-device"
+    if version >= 4:
+        data[CONF_SCAN_INTERVAL] = DEFAULT_SCAN_INTERVAL
 
     entry = MockConfigEntry(domain=DOMAIN, version=version, data=data)
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 4
+    assert entry.version == 5
     assert entry.data[CONF_PHONE_NUMBER] == phone_number
     assert entry.data[CONF_TOKEN] == token
     assert entry.data[CONF_DEVICE_NAME]
-    assert entry.data[CONF_SCAN_INTERVAL] == DEFAULT_SCAN_INTERVAL
+    if version >= 3:
+        assert entry.data[CONF_DEVICE_NAME] == "existing-device"
+    assert CONF_SCAN_INTERVAL not in entry.data
     assert CONF_USERNAME not in entry.data
+    # The default interval is implicit and must not be stored.
+    assert entry.options == {}
+
+
+async def test_migrate_v4_custom_scan_interval_goes_to_options(hass):
+    """A non-default scan interval is moved from data to options."""
+    from pytest_homeassistant.common import MockConfigEntry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        data={
+            CONF_PHONE_NUMBER: "79990000000",
+            CONF_TOKEN: "test-migration-token",
+            CONF_DEVICE_NAME: "existing-device",
+            CONF_SCAN_INTERVAL: 120,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry)
+
+    assert entry.version == 5
+    assert CONF_SCAN_INTERVAL not in entry.data
+    assert entry.options == {CONF_SCAN_INTERVAL: 120}
+
+
+async def test_migrate_v4_merges_legacy_options(hass):
+    """Fields written by the old options flow are moved to entry data."""
+    from pytest_homeassistant.common import MockConfigEntry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        data={
+            CONF_PHONE_NUMBER: "79990000000",
+            CONF_TOKEN: "data-token",
+            CONF_DEVICE_NAME: "data-device",
+            CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
+        },
+        options={
+            CONF_TOKEN: "options-token",
+            CONF_DEVICE_NAME: "options-device",
+            CONF_SCAN_INTERVAL: 300,
+            "stale-key": "stale-value",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry)
+
+    assert entry.version == 5
+    assert entry.data == {
+        CONF_PHONE_NUMBER: "79990000000",
+        CONF_TOKEN: "options-token",
+        CONF_DEVICE_NAME: "options-device",
+    }
+    assert entry.options == {CONF_SCAN_INTERVAL: 300}
