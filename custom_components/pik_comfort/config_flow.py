@@ -244,7 +244,7 @@ class PikComfortOptionsFlow(OptionsFlow, _WithOTPInput):
     def __init__(self, config_entry: ConfigEntry) -> None:
         super().__init__()
 
-        data = ChainMap(config_entry.data, config_entry.options)
+        data = ChainMap(config_entry.options, config_entry.data)
 
         self._device_name: str = data[CONF_DEVICE_NAME]
         self._phone_number: str = data[CONF_PHONE_NUMBER]

@@ -341,7 +341,7 @@ async def async_setup_entry(
     entry_id = config_entry.entry_id
     log_prefix = f"[{mask_username(username)}] "
     hass_data = hass.data
-    user_cfg = ChainMap(config_entry.data, config_entry.options)
+    user_cfg = ChainMap(config_entry.options, config_entry.data)
     phone_number, auth_token = user_cfg[CONF_PHONE_NUMBER], user_cfg[CONF_TOKEN]
 
     _LOGGER.info(log_prefix + f"Применение конфигурационной записи")
