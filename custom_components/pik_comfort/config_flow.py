@@ -6,7 +6,11 @@ from time import time
 from typing import Any, ClassVar, Dict, Final, Optional, Tuple
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_BASE, CONF_SCAN_INTERVAL, CONF_TOKEN, CONF_PASSWORD
 from homeassistant.data_entry_flow import FlowHandler
 from homeassistant.helpers import config_validation as cv
@@ -240,7 +244,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         return PikComfortOptionsFlow(config_entry)
 
 
-class PikComfortOptionsFlow(OptionsFlow, _WithOTPInput):
+class PikComfortOptionsFlow(OptionsFlowWithReload, _WithOTPInput):
     def __init__(self, config_entry: ConfigEntry) -> None:
         super().__init__()
 

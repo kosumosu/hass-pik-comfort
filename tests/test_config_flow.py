@@ -316,7 +316,10 @@ async def test_options_flow_can_request_new_token(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert mock_config_entry.options[CONF_TOKEN]
-    assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
+
+    # OptionsFlowWithReload reloads the entry once the flow finishes.
+    await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
 
 
 async def test_options_flow_reports_invalid_token(

@@ -1,7 +1,6 @@
 """Energosbyt API"""
 __all__ = (
     "async_unload_entry",
-    "async_reload_entry",
     "async_setup",
     "async_setup_entry",
     "config_flow",
@@ -62,7 +61,6 @@ from custom_components.pik_comfort.const import (
     DATA_ENTITIES,
     DATA_FINAL_CONFIG,
     DATA_PLATFORM_ENTITY_REGISTRARS,
-    DATA_UPDATE_LISTENERS,
     DATA_UPDATE_ROUTINES,
     DATA_YAML_CONFIG,
     DEFAULT_MAX_RESULTS,
@@ -372,10 +370,6 @@ async def async_setup_entry(
     # Forward entry setup to sensor platform
     await hass.config_entries.async_forward_entry_setups(config_entry, SUPPORTED_PLATFORMS)
 
-    # Create options update listener
-    update_listener = config_entry.add_update_listener(async_reload_entry)
-    hass_data.setdefault(DATA_UPDATE_LISTENERS, {})[entry_id] = update_listener
-
     # Register relevant services
     hass_services = hass.services
     if not hass_services.has_service(DOMAIN, SERVICE_CREATE_TICKET):
@@ -398,16 +392,6 @@ async def async_setup_entry(
     return True
 
 
-async def async_reload_entry(
-    hass: HomeAssistant,
-    config_entry: config_entries.ConfigEntry,
-) -> None:
-    """Reload Pik Comfort entry"""
-    log_prefix = f"[{mask_username(config_entry.data[CONF_PHONE_NUMBER])}] "
-    _LOGGER.info(log_prefix + "Перезагрузка интеграции")
-    await hass.config_entries.async_reload(config_entry.entry_id)
-
-
 async def async_unload_entry(
     hass: HomeAssistant,
     config_entry: config_entries.ConfigEntry,
@@ -426,9 +410,6 @@ async def async_unload_entry(
     if unload_ok:
         # Cancel updater
         hass.data[DATA_UPDATE_ROUTINES].pop(entry_id)[1]()
-
-        # Cancel reload listener
-        hass.data[DATA_UPDATE_LISTENERS].pop(entry_id)()
 
         # Close API object
         await hass.data[DOMAIN].pop(entry_id).async_close()

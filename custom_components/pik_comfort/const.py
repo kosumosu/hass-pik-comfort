@@ -84,7 +84,6 @@ DATA_API_OBJECTS: Final = DOMAIN + "_api_objects"
 DATA_ENTITIES: Final = DOMAIN + "_entities"
 DATA_FINAL_CONFIG: Final = DOMAIN + "_final_config"
 DATA_UPDATE_ROUTINES: Final = DOMAIN + "_update_routines"
-DATA_UPDATE_LISTENERS: Final = DOMAIN + "_update_listeners"
 DATA_YAML_CONFIG: Final = DOMAIN + "_yaml_config"
 
 DEFAULT_NAME_FORMAT_EN_ACCOUNTS: Final = "{account_code_short} {type_en_cap}"
