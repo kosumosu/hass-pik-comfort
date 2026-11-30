@@ -1,0 +1,12 @@
+{
+  "_uid": "dashboard-0001",
+  "_type": "dashboard",
+  "email_verified": true,
+  "accounts": [
+    {
+      "_uid": "account-0001",
+      "_type": "account",
+      "number": "000000001"
+    }
+  ]
+}

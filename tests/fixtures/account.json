@@ -1,0 +1,190 @@
+{
+  "_uid": "account-0001",
+  "_type": "account",
+  "banned": false,
+  "address": "Test City, Test Street, 1",
+  "premise_number": "1",
+  "has_account_number": true,
+  "import_id": "import-account-0001",
+  "number": "000000001",
+  "debt": 0.0,
+  "userpayment_in_processing": 0.0,
+  "bill_type": "test",
+  "brand_code": "test",
+  "is_active": true,
+  "is_moe": false,
+  "is_prepaid": false,
+  "next_receipt_date": 1767225600,
+  "is_partial_pay_available": true,
+  "pay_methods_available": [
+    "card"
+  ],
+  "terminal_key": "test-terminal",
+  "available_services": [
+    "cold_water"
+  ],
+  "tickets_count": 1,
+  "tickets_are_viewed": false,
+  "pik_rent_available": false,
+  "final_payment_date": 1767225600,
+  "final_reading_date": 1767225600,
+  "chat_state": 0,
+  "chat_schedule_description": "09:00-18:00",
+  "emergency_phone_number": null,
+  "last_readings_date": "2026-01-15",
+  "last_turnover_date": "2026-01-01",
+  "linked_at": "2026-01-01T00:00:00+03:00",
+  "premise": {
+    "_uid": "premise-0001",
+    "_type": "premise",
+    "number": "1",
+    "address": "Test City, Test Street, 1",
+    "building": "1",
+    "type": 1,
+    "common_space": 100.0,
+    "living_space": 50.0,
+    "nonliving_space": 10.0,
+    "pay_space": 50.0,
+    "user_premise_name": "Test premise",
+    "address_formats": {
+      "all": "Test City, Test Street, 1",
+      "street_only": "Test Street",
+      "finishing_with_village": "Test City, Test Street, 1",
+      "finishing_with_street": "Test Street, 1",
+      "starting_with_street": "Test Street, 1, Test City"
+    }
+  },
+  "address_formats": {
+    "all": "Test City, Test Street, 1",
+    "street_only": "Test Street",
+    "finishing_with_village": "Test City, Test Street, 1",
+    "finishing_with_street": "Test Street, 1",
+    "starting_with_street": "Test Street, 1, Test City"
+  },
+  "building": {
+    "_uid": "building-0001",
+    "_type": "building",
+    "address": "Test City, Test Street, 1",
+    "type": 1,
+    "geo_location": [
+      55.0,
+      37.0
+    ],
+    "common_space": 100.0,
+    "nonliving_space": 10.0,
+    "living_space": 50.0,
+    "address_formats": {
+      "all": "Test City, Test Street, 1",
+      "street_only": "Test Street",
+      "finishing_with_village": "Test City, Test Street, 1",
+      "finishing_with_street": "Test Street, 1",
+      "starting_with_street": "Test Street, 1, Test City"
+    }
+  },
+  "payments": [
+    {
+      "_uid": "payment-0001",
+      "_type": "payment",
+      "amount": 500.0,
+      "status": 2,
+      "check_url": "https://example.invalid/check/0001",
+      "bank_id": "test-bank",
+      "payment_date": "2026-01-10T10:00:00+03:00",
+      "payment_type": 1,
+      "payment_point": "Test Bank",
+      "payment_point_details": {
+        "icon_name": "test-bank",
+        "normalized_name": "test_bank",
+        "color": "#000000"
+      }
+    }
+  ],
+  "receipts": [
+    {
+      "_uid": "receipt-0001",
+      "_type": "receipt",
+      "period": "2026-01-01",
+      "charge": 1000.0,
+      "charge_correct": 0.0,
+      "payment": 500.0,
+      "incoming_balance": 100.0,
+      "subsidy": 0.0,
+      "total": 1100.0,
+      "penalty": 0.0,
+      "paid": 500.0,
+      "debt": 600.0,
+      "turnover_groups": [
+        {
+          "_uid": "turnover-0001",
+          "_type": "turnover",
+          "charge": 1000.0,
+          "charge_correct": 0.0,
+          "payment": 500.0,
+          "subsidy": 0.0,
+          "penalty": 0.0,
+          "total": 1100.0,
+          "turnover_balance_records": [
+            {
+              "_uid": "record-0001",
+              "_type": "record",
+              "service_name": "Cold water",
+              "service_code": "cold_water",
+              "incoming_balance": 100.0,
+              "charge": 1000.0,
+              "boosted_charge": 0.0,
+              "charge_correct": 0.0,
+              "subsidy": 0.0,
+              "payment": 500.0,
+              "total": 1100.0
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "meters": [
+    {
+      "_uid": "meter-0001",
+      "_type": "meter",
+      "factory_number": "00000001",
+      "resource_type": 1,
+      "has_user_readings": true,
+      "is_auto": false,
+      "import_id": "import-meter-0001",
+      "meter_type": 1,
+      "is_individual": true,
+      "unit_name": "м³",
+      "recalibration_status": "ok",
+      "last_period": "2026-01",
+      "user_meter_name": null,
+      "date_next_recalibration": "2030-01-01",
+      "tariffs": [
+        {
+          "type": 1,
+          "value": 123.45,
+          "average_in_month": 4.5,
+          "user_value": 123.0,
+          "user_value_created": "2026-01-05T10:00:00+03:00",
+          "user_value_updated": "2026-01-05T10:00:00+03:00"
+        }
+      ]
+    }
+  ],
+  "tickets": [
+    {
+      "_uid": "ticket-0001",
+      "_type": "ticket",
+      "number": "T-1",
+      "description": "Test ticket",
+      "classifier_id": "classifier-0001",
+      "status": 200,
+      "is_viewed": false,
+      "last_status_changed": "2026-01-12T10:00:00+03:00",
+      "created": "2026-01-11T10:00:00+03:00",
+      "updated": "2026-01-12T10:00:00+03:00",
+      "is_commentable": true,
+      "attachments": [],
+      "comments": []
+    }
+  ]
+}

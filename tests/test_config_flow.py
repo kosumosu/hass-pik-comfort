@@ -1,0 +1,348 @@
+"""Config flow and options flow tests."""
+
+from __future__ import annotations
+
+import logging
+import secrets
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_TOKEN
+from homeassistant.data_entry_flow import FlowResultType
+
+from custom_components.pik_comfort.config_flow import CONF_REQUEST_NEW_TOKEN
+from custom_components.pik_comfort.const import (
+    CONF_DEVICE_NAME,
+    CONF_PHONE_NUMBER,
+    DATA_FINAL_CONFIG,
+    DOMAIN,
+    MIN_SCAN_INTERVAL,
+)
+
+from .conftest import Credentials
+
+
+def _require(value: str | None, name: str) -> str:
+    if value is None:
+        pytest.skip(f"{name} is required for this test")
+    return value
+
+
+async def _start_user_flow(hass):
+    return await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "user"},
+    )
+
+
+async def test_user_form_is_shown(hass, pik_cloud):
+    """The integration starts with the phone/device form."""
+    result = await _start_user_flow(hass)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    assert result["errors"] == {}
+
+
+async def test_full_config_flow_with_password(
+    hass, pik_cloud, pik_credentials: Credentials
+):
+    """A valid phone number and password create a config entry."""
+    password = _require(pik_credentials.password, "PIK_COMFORT_PASSWORD")
+
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "password_input"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: password},
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_PHONE_NUMBER] == pik_credentials.phone
+    assert result["data"][CONF_TOKEN]
+    assert CONF_PASSWORD not in result["data"]
+    assert result["data"][CONF_DEVICE_NAME] == "pytest-device"
+
+
+async def test_password_is_not_logged(
+    hass, pik_cloud, pik_credentials: Credentials, caplog
+):
+    """The password never appears in logs, including debug output."""
+    password = _require(pik_credentials.password, "PIK_COMFORT_PASSWORD")
+    caplog.set_level(logging.DEBUG)
+
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: password},
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert password not in caplog.text
+
+
+async def test_phone_number_is_normalized(hass, pik_cloud, pik_credentials: Credentials):
+    """A human-formatted Russian phone number is normalized before saving."""
+    phone = pik_credentials.phone
+    formatted_phone = (
+        f"+{phone[0]} ({phone[1:4]}) {phone[4:7]}-{phone[7:9]}-{phone[9:11]}"
+    )
+
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: formatted_phone,
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "password_input"
+
+
+async def test_invalid_phone_number(hass, pik_cloud):
+    """Short phone numbers are rejected without calling the API."""
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: "123",
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    assert result["errors"][CONF_PHONE_NUMBER] == "phone_number_invalid"
+
+
+async def test_invalid_password(
+    hass,
+    pik_cloud,
+    pik_credentials: Credentials,
+    allow_negative_auth: None,
+):
+    """A rejected password is reported on the password field."""
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+    assert result["step_id"] == "password_input"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: "wrong-" + secrets.token_hex(8)},
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "password_input"
+    assert result["errors"][CONF_PASSWORD] == "password_invalid"
+
+
+async def test_config_flow_with_existing_token(
+    hass, pik_cloud, pik_credentials: Credentials, pik_token: str
+):
+    """Providing a valid token skips the password step."""
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_TOKEN: pik_token,
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_TOKEN] == pik_token
+
+
+async def test_config_flow_with_invalid_token(
+    hass,
+    pik_cloud,
+    pik_credentials: Credentials,
+    allow_negative_auth: None,
+):
+    """An expired/invalid token is reported on the user form."""
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_TOKEN: "invalid-" + secrets.token_hex(8),
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    assert result["errors"]
+    assert "base" in result["errors"]
+
+
+async def test_options_flow_updates_entry(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """The options flow saves a new interval, device name and token."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_DEVICE_NAME: "pytest-device-renamed",
+            "scan_interval": {"hours": 0, "minutes": 2, "seconds": 0},
+        },
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert mock_config_entry.options[CONF_DEVICE_NAME] == "pytest-device-renamed"
+    assert mock_config_entry.options["scan_interval"] == 120
+    assert CONF_PHONE_NUMBER not in mock_config_entry.options
+
+
+async def test_options_flow_reloads_loaded_entry(
+    hass, pik_cloud, mock_config_entry
+):
+    """Saving options while loaded reloads the entry with the new settings."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_DEVICE_NAME: "pytest-device-renamed",
+            "scan_interval": {"minutes": 2},
+        },
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert mock_config_entry.options[CONF_DEVICE_NAME] == "pytest-device-renamed"
+    assert mock_config_entry.options[CONF_SCAN_INTERVAL] == 120
+    final_config = hass.data[DATA_FINAL_CONFIG][mock_config_entry.entry_id]
+    assert final_config[CONF_SCAN_INTERVAL] == 120
+    assert final_config[CONF_DEVICE_NAME] == "pytest-device-renamed"
+
+
+async def test_options_flow_rejects_too_low_interval(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """Intervals below the documented minimum are rejected."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_DEVICE_NAME: "pytest-device",
+            "scan_interval": {"seconds": MIN_SCAN_INTERVAL - 1},
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+    assert result["errors"]["scan_interval"] == "scan_interval_too_low"
+
+
+async def test_options_flow_can_request_new_token(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """Requesting a new token routes through the password step."""
+    password = _require(pik_credentials.password, "PIK_COMFORT_PASSWORD")
+    mock_config_entry.add_to_hass(hass)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_DEVICE_NAME: "pytest-device",
+            "scan_interval": {"minutes": 5},
+            CONF_REQUEST_NEW_TOKEN: True,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "password_input"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: password},
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert mock_config_entry.options[CONF_TOKEN]
+    assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_options_flow_reports_invalid_token(
+    hass,
+    pik_cloud,
+    pik_credentials: Credentials,
+    mock_config_entry,
+    allow_negative_auth: None,
+):
+    """An invalid token is reported when saving options."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: "invalid-" + secrets.token_hex(8),
+            CONF_DEVICE_NAME: "pytest-device",
+            "scan_interval": {"minutes": 5},
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+    assert result["errors"]
+    assert "base" in result["errors"]

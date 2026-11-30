@@ -1,0 +1,11 @@
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Home Assistant installs its httpx alias before respx is imported.
+addopts = "-p no:respx"
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "fake_cloud: test only makes sense against the in-process fake cloud",
+    "real_cloud: test only makes sense against the real PIK Comfort cloud",
+]

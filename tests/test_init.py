@@ -1,0 +1,177 @@
+"""Startup, unload and migration tests."""
+
+from __future__ import annotations
+
+import secrets
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_SCAN_INTERVAL, CONF_TOKEN, CONF_USERNAME
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.pik_comfort import async_migrate_entry
+from custom_components.pik_comfort.const import (
+    CONF_DEVICE_NAME,
+    CONF_PHONE_NUMBER,
+    DATA_FINAL_CONFIG,
+    DATA_UPDATE_ROUTINES,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+)
+
+from .conftest import Credentials
+
+EXPECTED_FAKE_ENTITIES = {
+    "last_payment__account__account-0001",
+    "last_receipt__account__account-0001",
+    "ticket__ticket__ticket-0001",
+    "meter_tariff__meter-0001__1",
+    "meter__meter__meter-0001",
+}
+
+
+async def _setup_entry(hass, entry) -> None:
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_setup_succeeds(hass, pik_cloud, mock_config_entry):
+    """A valid config entry loads and registers the integration data."""
+    await _setup_entry(hass, mock_config_entry)
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert mock_config_entry.entry_id in hass.data[DOMAIN]
+    assert hass.data[DOMAIN][mock_config_entry.entry_id].info is not None
+
+    registry = er.async_get(hass)
+    entities = er.async_entries_for_config_entry(
+        registry, mock_config_entry.entry_id
+    )
+    if pik_cloud is not None:
+        assert entities
+        assert any(
+            request["path"] == "/api/v20/aggregate/dashboard/"
+            for request in pik_cloud.requests
+        )
+
+
+@pytest.mark.fake_cloud
+async def test_setup_creates_expected_entities(
+    hass, pik_cloud, mock_config_entry
+):
+    """The fake cloud data produces the expected sensors and binary sensors."""
+    await _setup_entry(hass, mock_config_entry)
+
+    registry = er.async_get(hass)
+    entities = {
+        entry.unique_id: entry
+        for entry in er.async_entries_for_config_entry(
+            registry, mock_config_entry.entry_id
+        )
+    }
+
+    assert EXPECTED_FAKE_ENTITIES <= entities.keys()
+
+    states = {
+        unique_id: hass.states.get(entities[unique_id].entity_id)
+        for unique_id in EXPECTED_FAKE_ENTITIES
+    }
+
+    assert states["last_payment__account__account-0001"].state == "accepted"
+    assert states["last_receipt__account__account-0001"].state == "600.0"
+    assert states["ticket__ticket__ticket-0001"].state == "received"
+    assert states["meter_tariff__meter-0001__1"].state == "123.45"
+    assert states["meter__meter__meter-0001"].state == "on"
+
+
+async def test_setup_fails_with_invalid_token(
+    hass,
+    pik_cloud,
+    pik_credentials: Credentials,
+    allow_negative_auth: None,
+):
+    """An expired token leaves the entry in SETUP_RETRY instead of crashing."""
+    from pytest_homeassistant.common import MockConfigEntry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        data={
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_TOKEN: "invalid-" + secrets.token_hex(8),
+            CONF_DEVICE_NAME: pik_credentials.device_name,
+            CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_unload_cleans_up(hass, pik_cloud, mock_config_entry):
+    """Unloading removes runtime data and entities."""
+    await _setup_entry(hass, mock_config_entry)
+    entry_id = mock_config_entry.entry_id
+
+    assert await hass.config_entries.async_unload(entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
+    assert entry_id not in hass.data[DOMAIN]
+    assert entry_id not in hass.data[DATA_UPDATE_ROUTINES]
+    assert entry_id not in hass.data[DATA_FINAL_CONFIG]
+
+    registry = er.async_get(hass)
+    entities = er.async_entries_for_config_entry(registry, entry_id)
+    remaining_states = {
+        entity.entity_id: (
+            state.state if (state := hass.states.get(entity.entity_id)) else None
+        )
+        for entity in entities
+    }
+    assert all(
+        state in (None, "unavailable") for state in remaining_states.values()
+    ), remaining_states
+
+
+async def test_services_are_registered(hass, pik_cloud, mock_config_entry):
+    """The integration registers its account-level services."""
+    await _setup_entry(hass, mock_config_entry)
+
+    assert hass.services.has_service(DOMAIN, "create_ticket")
+    assert hass.services.has_service(DOMAIN, "search_ticket_classifiers")
+    if pik_cloud is not None:
+        assert hass.services.has_service(DOMAIN, "push_readings")
+
+
+@pytest.mark.parametrize("version", [1, 2, 3])
+async def test_migrate_entry(hass, version: int):
+    """Older config entries are migrated to the current schema."""
+    from pytest_homeassistant.common import MockConfigEntry
+
+    phone_number = "79990000000"
+    token = "test-migration-token"
+
+    data = {CONF_TOKEN: token}
+    if version == 1:
+        data[CONF_USERNAME] = phone_number
+    else:
+        data[CONF_PHONE_NUMBER] = phone_number
+    if version >= 3:
+        data[CONF_DEVICE_NAME] = "existing-device"
+
+    entry = MockConfigEntry(domain=DOMAIN, version=version, data=data)
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry)
+
+    assert entry.version == 4
+    assert entry.data[CONF_PHONE_NUMBER] == phone_number
+    assert entry.data[CONF_TOKEN] == token
+    assert entry.data[CONF_DEVICE_NAME]
+    assert entry.data[CONF_SCAN_INTERVAL] == DEFAULT_SCAN_INTERVAL
+    assert CONF_USERNAME not in entry.data
