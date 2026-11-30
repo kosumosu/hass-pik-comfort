@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import random
 import string
 from abc import ABC, abstractmethod
@@ -62,7 +63,11 @@ class ServerError(RequestError):
 
 class PikComfortAPI:
     ORIGIN_PIK_URL: ClassVar[str] = "https://new.pik-comfort.ru/"
-    BASE_PIK_URL: ClassVar[str] = "https://new-api.pik-software.ru"
+    # The override is meant for local development and tests: point the
+    # integration at a fake cloud instead of the real one.
+    BASE_PIK_URL: ClassVar[str] = os.environ.get(
+        "PIK_COMFORT_BASE_URL", "https://new-api.pik-software.ru"
+    )
 
     def __init__(
             self,

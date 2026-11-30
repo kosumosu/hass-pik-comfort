@@ -96,6 +96,7 @@ async def pik_cloud(
 
     server = FakePikCloud()
     client = await aiohttp_client(server.create_app())
+    server.client = client
     base_url = str(client.make_url("")).rstrip("/")
     monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", base_url)
     yield server

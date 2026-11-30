@@ -36,6 +36,9 @@ class FakePikCloud:
         self.classifiers_data = load_fixture("classifiers.json")
         self.requests: list[dict[str, Any]] = []
         self.dashboard_error: dict[str, Any] | None = None
+        # Simulates an expired token: while set, every authorized request
+        # returns 401 until the client logs in again.
+        self.token_invalidated = False
 
     # ------------------------------------------------------------------
     # Request helpers
@@ -56,7 +59,9 @@ class FakePikCloud:
         )
 
     def _check_token(self, request: web.Request) -> web.Response | None:
-        if request.headers.get("Authorization") != f"Token {self.TOKEN}":
+        if self.token_invalidated or (
+            request.headers.get("Authorization") != f"Token {self.TOKEN}"
+        ):
             return self._unauthorized()
         return None
 
@@ -80,6 +85,8 @@ class FakePikCloud:
                 status=400,
             )
 
+        # A fresh login issues a token that is valid again.
+        self.token_invalidated = False
         return web.json_response({"user": self.USER_ID, "token": self.TOKEN})
 
     async def dashboard(self, request: web.Request) -> web.Response:
@@ -115,6 +122,40 @@ class FakePikCloud:
 
         return web.json_response(self.classifiers_data)
 
+    # ------------------------------------------------------------------
+    # Developer helpers (not part of the real API)
+    # ------------------------------------------------------------------
+    async def dev_status(self, request: web.Request) -> web.Response:
+        self._record(request)
+        return web.json_response(
+            {
+                "token_invalidated": self.token_invalidated,
+                "token": None if self.token_invalidated else self.TOKEN,
+                "requests": len(self.requests),
+            }
+        )
+
+    async def dev_invalidate_token(self, request: web.Request) -> web.Response:
+        self._record(request)
+        self.token_invalidated = True
+        return web.json_response(
+            {
+                "token_invalidated": True,
+                "message": "All requests with the current token now return 401",
+            }
+        )
+
+    async def dev_restore_token(self, request: web.Request) -> web.Response:
+        self._record(request)
+        self.token_invalidated = False
+        return web.json_response(
+            {
+                "token_invalidated": False,
+                "token": self.TOKEN,
+                "message": "The original token is accepted again",
+            }
+        )
+
     def create_app(self) -> web.Application:
         app = web.Application()
         app.router.add_post("/request-sms-password/", self.request_sms_password)
@@ -124,4 +165,7 @@ class FakePikCloud:
             "/api/v20/aggregate/accounts/{account_uid}", self.account_details
         )
         app.router.add_get("/api/v3/classifier-list/", self.classifier_list)
+        app.router.add_get("/dev/status/", self.dev_status)
+        app.router.add_get("/dev/invalidate-token/", self.dev_invalidate_token)
+        app.router.add_get("/dev/restore-token/", self.dev_restore_token)
         return app
