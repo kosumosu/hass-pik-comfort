@@ -122,6 +122,15 @@ class FakePikCloud:
 
         return web.json_response(self.classifiers_data)
 
+    async def usermeterreading_list(self, request: web.Request) -> web.Response:
+        self._record(request)
+        unauthorized = self._check_token(request)
+        if unauthorized is not None:
+            return unauthorized
+
+        await request.json()
+        return web.json_response([], status=201)
+
     # ------------------------------------------------------------------
     # Developer helpers (not part of the real API)
     # ------------------------------------------------------------------
@@ -156,6 +165,15 @@ class FakePikCloud:
             }
         )
 
+    async def dev_html_error(self, request: web.Request) -> web.Response:
+        """Return a non-JSON body with the requested status code."""
+        self._record(request)
+        return web.Response(
+            status=int(request.match_info["status"]),
+            text="<html><body>not json</body></html>",
+            content_type="text/html",
+        )
+
     def create_app(self) -> web.Application:
         app = web.Application()
         app.router.add_post("/request-sms-password/", self.request_sms_password)
@@ -165,7 +183,11 @@ class FakePikCloud:
             "/api/v20/aggregate/accounts/{account_uid}", self.account_details
         )
         app.router.add_get("/api/v3/classifier-list/", self.classifier_list)
+        app.router.add_post(
+            "/api/v2/mobile/usermeterreading-list/", self.usermeterreading_list
+        )
         app.router.add_get("/dev/status/", self.dev_status)
         app.router.add_get("/dev/invalidate-token/", self.dev_invalidate_token)
         app.router.add_get("/dev/restore-token/", self.dev_restore_token)
+        app.router.add_get("/dev/html-error/{status}", self.dev_html_error)
         return app

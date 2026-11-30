@@ -50,6 +50,15 @@ class RequestError(PikComfortException):
     def __str__(self) -> str:
         return self.args[0]
 
+    @property
+    def status(self) -> Optional[int]:
+        """Return the HTTP status the server responded with, if known."""
+        return self.args[1] if len(self.args) > 1 else None
+
+
+class PikComfortAuthError(RequestError):
+    """Raised when the server rejects the authentication token."""
+
 
 class ServerError(RequestError):
     @property
@@ -59,6 +68,21 @@ class ServerError(RequestError):
     @property
     def error_message(self) -> Optional[str]:
         return self.args[4]
+
+
+def is_auth_error(error: BaseException) -> bool:
+    """Return True when the stored credentials must be replaced.
+
+    Covers both answers the API uses for an unusable token: HTTP 401/403 and
+    a JSON body with the ``auth_invalid`` code.
+    """
+    if isinstance(error, PikComfortAuthError):
+        return True
+    if isinstance(error, RequestError) and error.status in (401, 403):
+        return True
+    if isinstance(error, ServerError) and error.error_code == "auth_invalid":
+        return True
+    return False
 
 
 class PikComfortAPI:
@@ -138,6 +162,19 @@ class PikComfortAPI:
     async def async_close(self) -> None:
         await self._session.close()
 
+    @staticmethod
+    async def _read_body(response: aiohttp.ClientResponse) -> Any:
+        """Read a response body that may or may not be JSON."""
+        try:
+            return await response.json()
+        except (aiohttp.ClientError, ValueError):
+            pass
+
+        try:
+            return await response.text()
+        except (aiohttp.ClientError, UnicodeDecodeError):
+            return None
+
     async def async_request(
             self,
             sub_url: str,
@@ -182,45 +219,60 @@ class PikComfortAPI:
             # noinspection PyArgumentList
             async with self._session.request(method, full_url, **kwargs) as response:
                 response_status = response.status
-                if expected_status is not None and response_status != expected_status:
-                    try:
-                        response_contents = await response.json()
-                    except aiohttp.ClientError:
-                        response_contents = await response.text()
-                    else:
-                        try:
-                            error_code = response_contents["code"]
-                        except KeyError:
-                            _LOGGER.error(
-                                f"[{self}] Unexpected response while performing "
-                                f"{action_title} ({response_status})"
-                            )
-                            raise RequestError(
-                                "Unexpected response",
-                                response_status,
-                                response_contents,
-                            )
 
-                        else:
-                            error_message = response_contents.get("message")
-                            _LOGGER.error(
-                                f"[{self}] Server error while performing "
-                                f"{action_title} (code: {error_code}): {error_message}"
-                            )
-                            raise ServerError(
-                                "Server error",
-                                response_status,
-                                response_contents,
-                                error_code,
-                                error_message,
-                            )
-
+                if response_status in (401, 403):
+                    response_contents = await self._read_body(response)
                     _LOGGER.error(
-                        f"[{self}] Error performing {action_title} "
-                        f"({response.status}): {response_contents}"
+                        f"[{self}] Authentication rejected while performing "
+                        f"{action_title} ({response_status}): {response_contents}"
+                    )
+                    raise PikComfortAuthError(
+                        "Authentication rejected",
+                        response_status,
+                        response_contents,
                     )
 
-                response_data = await response.json()
+                if expected_status is not None and response_status != expected_status:
+                    response_contents = await self._read_body(response)
+
+                    if (
+                        isinstance(response_contents, dict)
+                        and "code" in response_contents
+                    ):
+                        error_code = response_contents["code"]
+                        error_message = response_contents.get("message")
+                        _LOGGER.error(
+                            f"[{self}] Server error while performing "
+                            f"{action_title} (code: {error_code}): {error_message}"
+                        )
+                        raise ServerError(
+                            "Server error",
+                            response_status,
+                            response_contents,
+                            error_code,
+                            error_message,
+                        )
+
+                    _LOGGER.error(
+                        f"[{self}] Unexpected response while performing "
+                        f"{action_title} ({response_status}): {response_contents}"
+                    )
+                    raise RequestError(
+                        "Unexpected response",
+                        response_status,
+                        response_contents,
+                    )
+
+                try:
+                    response_data = await response.json()
+                except (aiohttp.ClientError, ValueError) as error:
+                    _LOGGER.error(
+                        f"[{self}] Invalid response body while performing "
+                        f"{action_title} ({response_status}): {error}"
+                    )
+                    raise RequestError(
+                        "Invalid response body", response_status, None
+                    ) from error
 
         except aiohttp.ClientError as error:
             _LOGGER.error(f"[{self}] Error performing {action_title}: {error}")
@@ -1460,21 +1512,14 @@ class PikComfortMeter(_BaseIdentifiableModel):
 
         _LOGGER.debug(f"[{self}] Performing readings submission: {request}")
 
-        async with api.session.post(
-                api.BASE_PIK_URL + "/api/v2/mobile/usermeterreading-list/",
-                headers={aiohttp.hdrs.AUTHORIZATION: "Token " + api.token},
-                json=request,
-        ) as request:
-            if request.status != 201:
-                # @TODO: read error codes
-                response_data = await request.text()
-                _LOGGER.error(
-                    f"[{self}] Could not submit readings "
-                    f"({request.status}): {response_data}"
-                )
-                raise PikComfortException("Could not submit readings")
-
-            resp_data = await request.json()
+        resp_data = await api.async_request(
+            "/api/v2/mobile/usermeterreading-list/",
+            method=aiohttp.hdrs.METH_POST,
+            json=request,
+            action_title="readings submission",
+            expected_status=201,
+            authenticated=True,
+        )
 
         if not isinstance(resp_data, list):
             _LOGGER.error(f"[{self}] Response data does not contain submission updates")
