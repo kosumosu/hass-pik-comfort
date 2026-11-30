@@ -55,7 +55,7 @@ class FakePikCloud:
 
     def _unauthorized(self) -> web.Response:
         return web.json_response(
-            {"code": "auth_invalid", "message": "Invalid or expired token"},
+            {"code": "authentication_failed", "message": "Invalid token"},
             status=401,
         )
 

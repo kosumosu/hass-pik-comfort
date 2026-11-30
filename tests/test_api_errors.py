@@ -104,6 +104,9 @@ def test_is_auth_error():
     assert is_auth_error(RequestError("done", 401, None))
     assert is_auth_error(RequestError("done", 403, None))
     assert is_auth_error(ServerError("done", 400, {}, "auth_invalid", "bad"))
+    assert is_auth_error(
+        ServerError("done", 400, {}, "authentication_failed", "bad")
+    )
     assert not is_auth_error(RequestError("done", 500, None))
     assert not is_auth_error(ServerError("done", 400, {}, "invalid", "bad"))
     assert not is_auth_error(PikComfortException("done"))

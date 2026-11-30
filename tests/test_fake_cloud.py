@@ -28,7 +28,7 @@ async def test_invalidate_token_endpoint_returns_401(pik_cloud):
         "/api/v20/aggregate/dashboard/", headers=_auth_header()
     )
     assert response.status == 401
-    assert (await response.json())["code"] == "auth_invalid"
+    assert (await response.json())["code"] == "authentication_failed"
 
     response = await client.get("/dev/restore-token/")
     assert (await response.json())["token_invalidated"] is False

@@ -74,13 +74,18 @@ def is_auth_error(error: BaseException) -> bool:
     """Return True when the stored credentials must be replaced.
 
     Covers both answers the API uses for an unusable token: HTTP 401/403 and
-    a JSON body with the ``auth_invalid`` code.
+    an error body with an authentication-related code. The real cloud answers
+    with 401 ``{"code": "authentication_failed"}``; the fake one also uses the
+    ``auth_invalid`` code for non-401 responses.
     """
     if isinstance(error, PikComfortAuthError):
         return True
     if isinstance(error, RequestError) and error.status in (401, 403):
         return True
-    if isinstance(error, ServerError) and error.error_code == "auth_invalid":
+    if isinstance(error, ServerError) and error.error_code in (
+        "auth_invalid",
+        "authentication_failed",
+    ):
         return True
     return False
 
