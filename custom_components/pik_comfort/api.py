@@ -268,7 +268,7 @@ class PikComfortAPI:
                 "password": password,
                 "ttl": self._authentication_ttl,
             },
-            action_title=f"authentication with password ({password})",
+            action_title="authentication with password",
             authenticated=False,
         )
 
