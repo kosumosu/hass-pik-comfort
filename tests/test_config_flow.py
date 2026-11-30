@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 import secrets
 
+import probatio
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_TOKEN
-from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import config_validation as cv
 
 from custom_components.pik_comfort.config_flow import (
     CONF_REQUEST_NEW_TOKEN,
@@ -35,6 +37,13 @@ async def _start_user_flow(hass):
     return await hass.config_entries.flow.async_init(
         DOMAIN,
         context={"source": "user"},
+    )
+
+
+def _serialize_form(result):
+    """Serialize a form the same way Home Assistant does for the frontend."""
+    return probatio.to_field_list(
+        result["data_schema"], custom_serializer=cv.custom_serializer
     )
 
 
@@ -75,6 +84,24 @@ async def test_full_config_flow_with_password(
     assert result["data"][CONF_TOKEN]
     assert CONF_PASSWORD not in result["data"]
     assert result["data"][CONF_DEVICE_NAME] == "pytest-device"
+
+
+async def test_password_form_is_json_serializable(
+    hass, pik_cloud, pik_credentials: Credentials
+):
+    """The password form can be rendered by the frontend."""
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+
+    assert result["step_id"] == "password_input"
+    fields = {field["name"]: field for field in _serialize_form(result)}
+    assert fields[CONF_TOKEN_TTL]["type"] == "string"
 
 
 async def test_config_flow_sends_explicit_token_ttl(
@@ -138,11 +165,14 @@ async def test_config_flow_rejects_invalid_token_ttl(
             CONF_DEVICE_NAME: "pytest-device",
         },
     )
-    with pytest.raises(InvalidData):
-        await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {CONF_PASSWORD: password, CONF_TOKEN_TTL: ttl},
-        )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: password, CONF_TOKEN_TTL: ttl},
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "password_input"
+    assert result["errors"] == {CONF_TOKEN_TTL: "token_ttl_invalid"}
 
 
 async def test_password_is_not_logged(

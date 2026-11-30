@@ -10,6 +10,7 @@
             "server_error": "Server error ({error_code}): {error_message}",
             "request_error": "Request error: {error_message}",
             "unknown_error": "Unknown error: {error_message}",
+            "token_ttl_invalid": "Token lifetime must be a positive number of seconds.",
             "password_or_token_required": "Enter either a password or an authentication token, not both and not neither."
         },
         "step": {

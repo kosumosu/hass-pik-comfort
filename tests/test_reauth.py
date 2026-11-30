@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import probatio
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import config_validation as cv
 
 from custom_components.pik_comfort.config_flow import CONF_TOKEN_TTL
 from custom_components.pik_comfort.const import CONF_PHONE_NUMBER, DOMAIN
@@ -28,6 +30,27 @@ async def _start_reauth(hass, entry):
     ]
     assert len(flows) == 1
     return flows[0]
+
+
+async def test_reauth_form_is_json_serializable(
+    hass, pik_cloud, mock_config_entry
+):
+    """The reauth form can be rendered by the frontend."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.async_block_till_done()
+
+    flow = await _start_reauth(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+
+    assert result["type"] is FlowResultType.FORM
+    fields = probatio.to_field_list(
+        result["data_schema"], custom_serializer=cv.custom_serializer
+    )
+    assert {field["name"] for field in fields} == {
+        CONF_PASSWORD,
+        CONF_TOKEN,
+        CONF_TOKEN_TTL,
+    }
 
 
 async def test_reauth_with_password(

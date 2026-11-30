@@ -41,7 +41,9 @@ CONF_TOKEN_TTL: Final = "token_ttl"
 def _parse_token_ttl(value: Any) -> Optional[int]:
     """Parse an optional token lifetime in seconds.
 
-    Empty input keeps the default lifetime used by the integration.
+    Empty input keeps the default lifetime used by the integration. The
+    validation happens in the flow step, not in the schema, because Home
+    Assistant must be able to serialize the form schema to JSON.
     """
     if value is None or value == "":
         return None
@@ -49,10 +51,10 @@ def _parse_token_ttl(value: Any) -> Optional[int]:
     try:
         ttl = int(value)
     except (TypeError, ValueError) as error:
-        raise vol.Invalid("expected a positive integer") from error
+        raise ValueError("token_ttl_invalid") from error
 
     if ttl < 1:
-        raise vol.Invalid("expected a positive integer")
+        raise ValueError("token_ttl_invalid")
     return ttl
 
 
@@ -116,24 +118,29 @@ class _WithOTPInput(FlowHandler, ABC):
 
         if user_input:
             try:
-                async with PikComfortAPI(
-                    username=phone_number,
-                    device_name=self._device_name,
-                ) as api_object:
-                    await api_object.async_authenticate(
-                        user_input[CONF_PASSWORD],
-                        ttl=user_input.get(CONF_TOKEN_TTL),
+                ttl = _parse_token_ttl(user_input.get(CONF_TOKEN_TTL))
+            except ValueError:
+                errors[CONF_TOKEN_TTL] = "token_ttl_invalid"
+            else:
+                try:
+                    async with PikComfortAPI(
+                        username=phone_number,
+                        device_name=self._device_name,
+                    ) as api_object:
+                        await api_object.async_authenticate(
+                            user_input[CONF_PASSWORD],
+                            ttl=ttl,
+                        )
+                        self._auth_token = api_object.token
+                        return self._create_entry()
+                except BaseException as error:
+                    intl_error_string, error_message, error_code = _handle_exception(
+                        phone_number, error
                     )
-                    self._auth_token = api_object.token
-                    return self._create_entry()
-            except BaseException as error:
-                intl_error_string, error_message, error_code = _handle_exception(
-                    phone_number, error
-                )
-                if intl_error_string == "server_error" and error_code == "invalid":
-                    errors[CONF_PASSWORD] = "password_invalid"
-                else:
-                    errors[CONF_BASE] = intl_error_string
+                    if intl_error_string == "server_error" and error_code == "invalid":
+                        errors[CONF_PASSWORD] = "password_invalid"
+                    else:
+                        errors[CONF_BASE] = intl_error_string
 
         return self.async_show_form(
             step_id="password_input",
@@ -143,7 +150,7 @@ class _WithOTPInput(FlowHandler, ABC):
                     vol.Optional(
                         CONF_TOKEN_TTL,
                         default=(user_input or {}).get(CONF_TOKEN_TTL, ""),
-                    ): _parse_token_ttl,
+                    ): cv.string,
                 }
             ),
             description_placeholders={
@@ -282,14 +289,20 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
             password = (user_input.get(CONF_PASSWORD) or "").strip() or None
             auth_token = (user_input.get(CONF_TOKEN) or "").strip() or None
 
+            ttl = None
+            try:
+                ttl = _parse_token_ttl(user_input.get(CONF_TOKEN_TTL))
+            except ValueError:
+                errors[CONF_TOKEN_TTL] = "token_ttl_invalid"
+
             if (password is None) == (auth_token is None):
                 errors[CONF_BASE] = "password_or_token_required"
-            else:
+            elif CONF_TOKEN_TTL not in errors:
                 try:
                     new_token = await self._async_reauth_token(
                         password=password,
                         auth_token=auth_token,
-                        ttl=user_input.get(CONF_TOKEN_TTL),
+                        ttl=ttl,
                     )
                 except BaseException as error:
                     intl_error_string, error_message, error_code = _handle_exception(
@@ -320,7 +333,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
                     vol.Optional(
                         CONF_TOKEN_TTL,
                         default=(user_input or {}).get(CONF_TOKEN_TTL, ""),
-                    ): _parse_token_ttl,
+                    ): cv.string,
                 }
             ),
             errors=errors,

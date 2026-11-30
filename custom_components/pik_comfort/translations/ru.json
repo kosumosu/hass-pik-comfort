@@ -9,6 +9,7 @@
             "request_error": "Ошибка запроса: {error_message}",
             "unknown_error": "Неизвестная ошибка: {error_message}",
             "password_invalid": "Пароль неверный. Проверьте правильность ввода пароля.",
+            "token_ttl_invalid": "Время жизни токена должно быть положительным числом секунд.",
             "password_or_token_required": "Укажите пароль или токен авторизации — ровно одно из двух."
         },
         "step": {
