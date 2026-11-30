@@ -91,7 +91,7 @@ async def test_setup_fails_with_invalid_token(
     pik_credentials: Credentials,
     allow_negative_auth: None,
 ):
-    """An expired token leaves the entry in SETUP_RETRY instead of crashing."""
+    """An expired token triggers the standard reauth flow instead of retrying."""
     from pytest_homeassistant.common import MockConfigEntry
 
     entry = MockConfigEntry(
@@ -109,7 +109,13 @@ async def test_setup_fails_with_invalid_token(
     assert not await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    reauth_flows = [
+        flow
+        for flow in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        if flow["context"]["source"] == "reauth"
+    ]
+    assert len(reauth_flows) == 1
 
 
 async def test_unload_cleans_up(hass, pik_cloud, mock_config_entry):

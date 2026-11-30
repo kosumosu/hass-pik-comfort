@@ -22,7 +22,7 @@ from homeassistant import config_entries
 from homeassistant.components import persistent_notification
 from homeassistant.const import CONF_SCAN_INTERVAL, CONF_TOKEN, CONF_USERNAME
 from homeassistant.core import ServiceCall, HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
@@ -32,6 +32,7 @@ from custom_components.pik_comfort.api import (
     PikComfortException,
     TicketClassifier,
     get_random_device_name,
+    is_auth_error,
 )
 from custom_components.pik_comfort.const import (
     ATTR_ACCOUNT_ID,
@@ -358,6 +359,8 @@ async def async_setup_entry(
     except PikComfortException as error:
         _LOGGER.error(log_prefix + f"Ошибка при получении данных: {error}")
         await api_object.async_close()
+        if is_auth_error(error):
+            raise ConfigEntryAuthFailed(str(error)) from error
         raise ConfigEntryNotReady(f"{error}")
 
     # Create placeholders

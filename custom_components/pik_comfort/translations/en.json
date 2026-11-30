@@ -9,7 +9,8 @@
             "api_error": "API error: {error_message}",
             "server_error": "Server error ({error_code}): {error_message}",
             "request_error": "Request error: {error_message}",
-            "unknown_error": "Unknown error: {error_message}"
+            "unknown_error": "Unknown error: {error_message}",
+            "password_or_token_required": "Enter either a password or an authentication token, not both and not neither."
         },
         "step": {
             "user": {
@@ -27,7 +28,18 @@
                 },
                 "description": "Enter password for your account that you use to log in on new.pik-comfort.ru. It will be exchanged for authorization token. Password itself will not be stored.",
                 "title": "Getting auth token using password"
+            },
+            "reauth_confirm": {
+                "data": {
+                    "password": "Password",
+                    "token": "Auth token"
+                },
+                "description": "The authentication token for {phone_number} is no longer valid.\n\nEnter the account password to get a new token, or paste a token you already have. Fill in exactly one of the two fields. The password is never stored.",
+                "title": "Re-authenticate"
             }
+        },
+        "abort": {
+            "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]"
         }
     },
     "options": {

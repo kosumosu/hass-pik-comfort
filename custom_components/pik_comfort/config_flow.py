@@ -3,7 +3,7 @@ import re
 from abc import ABC, abstractmethod
 from collections import ChainMap
 from time import time
-from typing import Any, ClassVar, Dict, Final, Optional, Tuple
+from typing import Any, ClassVar, Dict, Final, Mapping, Optional, Tuple
 
 import voluptuous as vol
 from homeassistant.config_entries import (
@@ -22,6 +22,7 @@ from custom_components.pik_comfort.api import (
     RequestError,
     ServerError,
     get_random_device_name,
+    is_auth_error,
 )
 from custom_components.pik_comfort.const import (
     CONF_DEVICE_NAME,
@@ -236,6 +237,87 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
                 "error_message": error_message,
             },
         )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """Start re-authorization after the cloud rejected the stored token."""
+        self._phone_number = entry_data[CONF_PHONE_NUMBER]
+        self._device_name = entry_data[CONF_DEVICE_NAME]
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Ask for a password or a replacement token, but never store the password."""
+        errors = {}
+        error_code = None
+        error_message = None
+
+        if user_input is not None:
+            password = (user_input.get(CONF_PASSWORD) or "").strip() or None
+            auth_token = (user_input.get(CONF_TOKEN) or "").strip() or None
+
+            if (password is None) == (auth_token is None):
+                errors[CONF_BASE] = "password_or_token_required"
+            else:
+                try:
+                    new_token = await self._async_reauth_token(
+                        password=password, auth_token=auth_token
+                    )
+                except BaseException as error:
+                    intl_error_string, error_message, error_code = _handle_exception(
+                        self._phone_number, error
+                    )
+                    if (
+                        password is not None
+                        and intl_error_string == "server_error"
+                        and error_code == "invalid"
+                    ):
+                        errors[CONF_PASSWORD] = "password_invalid"
+                    elif auth_token is not None and is_auth_error(error):
+                        errors[CONF_TOKEN] = "auth_token_invalid"
+                    else:
+                        errors[CONF_BASE] = intl_error_string
+                else:
+                    return self.async_update_reload_and_abort(
+                        self._get_reauth_entry(),
+                        data_updates={CONF_TOKEN: new_token},
+                    )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_PASSWORD): cv.string,
+                    vol.Optional(CONF_TOKEN): cv.string,
+                }
+            ),
+            errors=errors,
+            description_placeholders={
+                "phone_number": _format_phone_number(self._phone_number),
+                "error_code": error_code or "<?>",
+                "error_message": error_message or "<?>",
+            },
+        )
+
+    async def _async_reauth_token(
+        self, *, password: Optional[str], auth_token: Optional[str]
+    ) -> str:
+        """Exchange a password for a fresh token, or verify a provided token."""
+        async with PikComfortAPI(
+            username=self._phone_number,
+            token=auth_token,
+            device_name=self._device_name,
+        ) as api_object:
+            if password is not None:
+                await api_object.async_authenticate(password)
+                assert api_object.token is not None
+                return api_object.token
+
+            assert auth_token is not None
+            await api_object.async_update_info()
+            return auth_token
 
     @staticmethod
     def async_get_options_flow(
