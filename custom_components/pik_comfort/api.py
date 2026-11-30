@@ -314,17 +314,21 @@ class PikComfortAPI:
             )
             raise PikComfortException("Response does not contain TTL details")
 
-    async def async_authenticate(self, password: str) -> None:
+    async def async_authenticate(self, password: str, ttl: Optional[int] = None) -> None:
         if self.username is None:
             raise PikComfortException("Username is not set")
 
+        authentication_ttl = self._authentication_ttl if ttl is None else ttl
+        data = {
+            "username": self.username,
+            "password": password,
+        }
+        if authentication_ttl is not None:
+            data["ttl"] = authentication_ttl
+
         resp_data = await self.async_request(
             "/api-token-auth/",
-            data={
-                "username": self.username,
-                "password": password,
-                "ttl": self._authentication_ttl,
-            },
+            data=data,
             action_title="authentication with password",
             authenticated=False,
         )

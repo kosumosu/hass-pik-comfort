@@ -35,6 +35,7 @@ class FakePikCloud:
         self.account_data = load_fixture("account.json")
         self.classifiers_data = load_fixture("classifiers.json")
         self.requests: list[dict[str, Any]] = []
+        self.token_auth_requests: list[dict[str, Any]] = []
         self.dashboard_error: dict[str, Any] | None = None
         # Simulates an expired token: while set, every authorized request
         # returns 401 until the client logs in again.
@@ -76,6 +77,7 @@ class FakePikCloud:
     async def api_token_auth(self, request: web.Request) -> web.Response:
         self._record(request)
         form = await request.post()
+        self.token_auth_requests.append(dict(form))
         if (
             form.get("username") != self.PHONE
             or form.get("password") != self.PASSWORD

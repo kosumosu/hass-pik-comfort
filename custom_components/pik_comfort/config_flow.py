@@ -35,6 +35,25 @@ from custom_components.pik_comfort.const import (
 _LOGGER = logging.getLogger(__name__)
 
 CONF_REQUEST_NEW_TOKEN: Final = "request_new_token"
+CONF_TOKEN_TTL: Final = "token_ttl"
+
+
+def _parse_token_ttl(value: Any) -> Optional[int]:
+    """Parse an optional token lifetime in seconds.
+
+    Empty input keeps the default lifetime used by the integration.
+    """
+    if value is None or value == "":
+        return None
+
+    try:
+        ttl = int(value)
+    except (TypeError, ValueError) as error:
+        raise vol.Invalid("expected a positive integer") from error
+
+    if ttl < 1:
+        raise vol.Invalid("expected a positive integer")
+    return ttl
 
 
 def _format_phone_number(phone_number: str) -> str:
@@ -102,7 +121,8 @@ class _WithOTPInput(FlowHandler, ABC):
                     device_name=self._device_name,
                 ) as api_object:
                     await api_object.async_authenticate(
-                        user_input[CONF_PASSWORD]
+                        user_input[CONF_PASSWORD],
+                        ttl=user_input.get(CONF_TOKEN_TTL),
                     )
                     self._auth_token = api_object.token
                     return self._create_entry()
@@ -119,7 +139,11 @@ class _WithOTPInput(FlowHandler, ABC):
             step_id="password_input",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_PASSWORD): cv.string
+                    vol.Required(CONF_PASSWORD): cv.string,
+                    vol.Optional(
+                        CONF_TOKEN_TTL,
+                        default=(user_input or {}).get(CONF_TOKEN_TTL, ""),
+                    ): _parse_token_ttl,
                 }
             ),
             description_placeholders={
@@ -263,7 +287,9 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
             else:
                 try:
                     new_token = await self._async_reauth_token(
-                        password=password, auth_token=auth_token
+                        password=password,
+                        auth_token=auth_token,
+                        ttl=user_input.get(CONF_TOKEN_TTL),
                     )
                 except BaseException as error:
                     intl_error_string, error_message, error_code = _handle_exception(
@@ -291,6 +317,10 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
                 {
                     vol.Optional(CONF_PASSWORD): cv.string,
                     vol.Optional(CONF_TOKEN): cv.string,
+                    vol.Optional(
+                        CONF_TOKEN_TTL,
+                        default=(user_input or {}).get(CONF_TOKEN_TTL, ""),
+                    ): _parse_token_ttl,
                 }
             ),
             errors=errors,
@@ -302,7 +332,11 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         )
 
     async def _async_reauth_token(
-        self, *, password: Optional[str], auth_token: Optional[str]
+        self,
+        *,
+        password: Optional[str],
+        auth_token: Optional[str],
+        ttl: Optional[int] = None,
     ) -> str:
         """Exchange a password for a fresh token, or verify a provided token."""
         async with PikComfortAPI(
@@ -311,7 +345,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
             device_name=self._device_name,
         ) as api_object:
             if password is not None:
-                await api_object.async_authenticate(password)
+                await api_object.async_authenticate(password, ttl=ttl)
                 assert api_object.token is not None
                 return api_object.token
 

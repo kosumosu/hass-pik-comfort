@@ -7,6 +7,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components.pik_comfort.config_flow import CONF_TOKEN_TTL
 from custom_components.pik_comfort.const import CONF_PHONE_NUMBER, DOMAIN
 
 from .conftest import Credentials
@@ -50,6 +51,40 @@ async def test_reauth_with_password(
     assert mock_config_entry.data[CONF_TOKEN] == FakePikCloud.TOKEN
     assert CONF_PASSWORD not in mock_config_entry.data
     assert CONF_PASSWORD not in mock_config_entry.options
+
+
+async def test_reauth_with_password_and_explicit_ttl(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """Reauth can request a token with a custom lifetime."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.async_block_till_done()
+
+    flow = await _start_reauth(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"],
+        {CONF_PASSWORD: pik_credentials.password, CONF_TOKEN_TTL: 7200},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert pik_cloud.token_auth_requests[-1]["ttl"] == "7200"
+
+
+async def test_reauth_uses_default_ttl_when_not_set(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """An empty lifetime keeps the year-long default."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.async_block_till_done()
+
+    flow = await _start_reauth(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"],
+        {CONF_PASSWORD: pik_credentials.password},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert pik_cloud.token_auth_requests[-1]["ttl"] == "31536000"
 
 
 async def test_reauth_with_token(
