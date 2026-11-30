@@ -160,11 +160,13 @@ async def async_migrate_entry(
             else {CONF_SCAN_INTERVAL: scan_interval}
         )
 
+    unique_id = config_entry.unique_id or data[CONF_PHONE_NUMBER]
     hass.config_entries.async_update_entry(
         config_entry,
         version=PikComfortConfigFlow.VERSION,
         data=data,
         options=options,
+        unique_id=unique_id,
     )
 
     return True

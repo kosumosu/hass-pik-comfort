@@ -169,7 +169,8 @@ def mock_config_entry(entry_data: dict[str, Any]) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
         title="PIK Comfort test",
-        version=5,
+        version=6,
+        unique_id=entry_data[CONF_PHONE_NUMBER],
         data=entry_data,
     )
 

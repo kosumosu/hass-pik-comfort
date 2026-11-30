@@ -154,7 +154,7 @@ async def test_services_are_registered(hass, pik_cloud, mock_config_entry):
         assert hass.services.has_service(DOMAIN, "push_readings")
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
 async def test_migrate_entry(hass, version: int):
     """Older config entries are migrated to the current schema."""
     from pytest_homeassistant.common import MockConfigEntry
@@ -169,7 +169,7 @@ async def test_migrate_entry(hass, version: int):
         data[CONF_PHONE_NUMBER] = phone_number
     if version >= 3:
         data[CONF_DEVICE_NAME] = "existing-device"
-    if version >= 4:
+    if version == 4:
         data[CONF_SCAN_INTERVAL] = DEFAULT_SCAN_INTERVAL
 
     entry = MockConfigEntry(domain=DOMAIN, version=version, data=data)
@@ -177,7 +177,8 @@ async def test_migrate_entry(hass, version: int):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 5
+    assert entry.version == 6
+    assert entry.unique_id == phone_number
     assert entry.data[CONF_PHONE_NUMBER] == phone_number
     assert entry.data[CONF_TOKEN] == token
     assert entry.data[CONF_DEVICE_NAME]
@@ -207,7 +208,8 @@ async def test_migrate_v4_custom_scan_interval_goes_to_options(hass):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 5
+    assert entry.version == 6
+    assert entry.unique_id == "79990000000"
     assert CONF_SCAN_INTERVAL not in entry.data
     assert entry.options == {CONF_SCAN_INTERVAL: 120}
 
@@ -236,7 +238,8 @@ async def test_migrate_v4_merges_legacy_options(hass):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 5
+    assert entry.version == 6
+    assert entry.unique_id == "79990000000"
     assert entry.data == {
         CONF_PHONE_NUMBER: "79990000000",
         CONF_TOKEN: "options-token",

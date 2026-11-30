@@ -87,6 +87,7 @@ async def test_full_config_flow_with_password(
     assert result["data"][CONF_DEVICE_NAME] == "pytest-device"
     assert CONF_SCAN_INTERVAL not in result["data"]
     assert result["options"] == {}
+    assert result["result"].unique_id == pik_credentials.phone
 
 
 async def test_password_form_is_json_serializable(
@@ -220,6 +221,25 @@ async def test_phone_number_is_normalized(hass, pik_cloud, pik_credentials: Cred
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "password_input"
+
+
+async def test_duplicate_phone_number_aborts(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """The same account cannot be configured twice."""
+    mock_config_entry.add_to_hass(hass)
+
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
 
 
 async def test_invalid_phone_number(hass, pik_cloud):

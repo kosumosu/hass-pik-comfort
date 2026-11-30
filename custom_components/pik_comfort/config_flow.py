@@ -191,7 +191,7 @@ class _WithOTPInput(FlowHandler, ABC):
 class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
     """Configuration flow for the `pik_comfort` integration"""
 
-    VERSION: ClassVar[int] = 5
+    VERSION: ClassVar[int] = 6
 
     def __init__(self) -> None:
         super().__init__()
@@ -237,6 +237,9 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
                 self._device_name = user_input[CONF_DEVICE_NAME]
                 self._auth_token = (user_input.get(CONF_TOKEN) or "").strip() or None
                 self._phone_number = phone_number
+
+                await self.async_set_unique_id(phone_number)
+                self._abort_if_unique_id_configured()
 
                 try:
                     return await self._async_test_authentication()
