@@ -85,6 +85,58 @@ async def test_setup_creates_expected_entities(
     assert states["meter__meter__meter-0001"].state == "on"
 
 
+async def test_different_phones_get_separate_devices(
+    hass, pik_cloud, mock_config_entry
+):
+    """Accounts from different phones must not be merged into one device."""
+    from homeassistant.helpers import device_registry as dr
+    from pytest_homeassistant.common import MockConfigEntry
+
+    await _setup_entry(hass, mock_config_entry)
+
+    other_phone = "79991112233"
+    other_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="+7 (999) 111-22-33",
+        version=6,
+        unique_id=other_phone,
+        data={
+            CONF_PHONE_NUMBER: other_phone,
+            CONF_TOKEN: pik_cloud.token_for_phone(other_phone),
+            CONF_DEVICE_NAME: "pytest-device-2",
+        },
+    )
+    await _setup_entry(hass, other_entry)
+
+    device_registry = dr.async_get(hass)
+    devices = [
+        device
+        for entry in (mock_config_entry, other_entry)
+        for device in dr.async_entries_for_config_entry(
+            device_registry, entry.entry_id
+        )
+    ]
+    assert len({device.id for device in devices}) == 2
+    assert {device.name for device in devices} == {
+        "№ 000000001",
+        f"№ {other_phone}",
+    }
+    assert {tuple(device.identifiers) for device in devices} == {
+        ((DOMAIN, "account-0001"),),
+        ((DOMAIN, f"account-0001-{other_phone}"),),
+    }
+
+    registry = er.async_get(hass)
+    entities = [
+        entity
+        for entry in (mock_config_entry, other_entry)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
+    ]
+    assert len(entities) == 10
+    assert len({entity.unique_id for entity in entities}) == 10
+    assert len({entity.entity_id for entity in entities}) == 10
+
+
 async def test_setup_fails_with_invalid_token(
     hass,
     pik_cloud,

@@ -30,6 +30,22 @@ class FakePikCloud:
     USER_ID = "test-user-0001"
     DEVICE_NAME = "pytest-device"
 
+    # Identifiers that describe the account in the fixtures. Every phone number
+    # gets its own copy of them, otherwise Home Assistant would merge accounts
+    # from different test numbers into a single device.
+    ACCOUNT_IDENTIFIERS = (
+        "dashboard-0001",
+        "account-0001",
+        "premise-0001",
+        "building-0001",
+        "payment-0001",
+        "receipt-0001",
+        "turnover-0001",
+        "record-0001",
+        "meter-0001",
+        "ticket-0001",
+    )
+
     def __init__(self) -> None:
         self.dashboard_data = load_fixture("dashboard.json")
         self.account_data = load_fixture("account.json")
@@ -60,12 +76,70 @@ class FakePikCloud:
             status=401,
         )
 
-    def _check_token(self, request: web.Request) -> web.Response | None:
-        if self.token_invalidated or (
-            request.headers.get("Authorization") != f"Token {self.TOKEN}"
-        ):
-            return self._unauthorized()
+    @classmethod
+    def token_for_phone(cls, phone: str) -> str:
+        """Return the token issued for a phone number.
+
+        The default phone keeps the historical token so existing tests and
+        fixtures stay valid; every other number gets its own token.
+        """
+        if phone == cls.PHONE:
+            return cls.TOKEN
+        return f"{cls.TOKEN}-{phone}"
+
+    @classmethod
+    def phone_from_token(cls, token: str) -> str | None:
+        """Return the phone number a token was issued for, if any."""
+        if token == cls.TOKEN:
+            return cls.PHONE
+        prefix = f"{cls.TOKEN}-"
+        if token.startswith(prefix) and token[len(prefix) :]:
+            return token[len(prefix) :]
         return None
+
+    def _authorized_phone(self, request: web.Request) -> str | None:
+        """Return the phone behind the request token, or None if unauthorized."""
+        if self.token_invalidated:
+            return None
+
+        prefix = "Token "
+        authorization = request.headers.get("Authorization", "")
+        if not authorization.startswith(prefix):
+            return None
+
+        return self.phone_from_token(authorization[len(prefix) :])
+
+    @classmethod
+    def _personalize(cls, data: Any, phone: str) -> Any:
+        """Rewrite account-scoped identifiers so every phone gets its own account."""
+        if phone == cls.PHONE:
+            return data
+
+        replacements: dict[str, str] = {
+            identifier: f"{identifier}-{phone}" for identifier in cls.ACCOUNT_IDENTIFIERS
+        }
+        replacements.update(
+            {
+                "000000001": phone,  # account number
+                "00000001": phone[-8:],  # meter factory number
+                "T-1": f"T-{phone}",  # ticket number
+            }
+        )
+        return cls._replace_strings(data, replacements)
+
+    @classmethod
+    def _replace_strings(cls, data: Any, replacements: dict[str, str]) -> Any:
+        """Replace fixture identifiers by exact match, keys included."""
+        if isinstance(data, dict):
+            return {
+                replacements.get(key, key): cls._replace_strings(value, replacements)
+                for key, value in data.items()
+            }
+        if isinstance(data, list):
+            return [cls._replace_strings(item, replacements) for item in data]
+        if isinstance(data, str):
+            return replacements.get(data, data)
+        return data
 
     # ------------------------------------------------------------------
     # Endpoints
@@ -79,10 +153,8 @@ class FakePikCloud:
         self._record(request)
         form = await request.post()
         self.token_auth_requests.append(dict(form))
-        if (
-            form.get("username") != self.PHONE
-            or form.get("password") != self.PASSWORD
-        ):
+        phone = str(form.get("username") or "")
+        if not phone or form.get("password") != self.PASSWORD:
             return web.json_response(
                 {"code": "invalid", "message": "Invalid credentials"},
                 status=400,
@@ -90,46 +162,47 @@ class FakePikCloud:
 
         # A fresh login issues a token that is valid again.
         self.token_invalidated = False
-        return web.json_response({"user": self.USER_ID, "token": self.TOKEN})
+        return web.json_response(
+            {"user": self.USER_ID, "token": self.token_for_phone(phone)}
+        )
 
     async def dashboard(self, request: web.Request) -> web.Response:
         self._record(request)
-        unauthorized = self._check_token(request)
-        if unauthorized is not None:
-            return unauthorized
+        phone = self._authorized_phone(request)
+        if phone is None:
+            return self._unauthorized()
 
         if self.dashboard_error is not None:
             return web.json_response(self.dashboard_error, status=500)
 
-        return web.json_response(self.dashboard_data)
+        return web.json_response(self._personalize(self.dashboard_data, phone))
 
     async def account_details(self, request: web.Request) -> web.Response:
         self._record(request)
-        unauthorized = self._check_token(request)
-        if unauthorized is not None:
-            return unauthorized
+        phone = self._authorized_phone(request)
+        if phone is None:
+            return self._unauthorized()
 
-        if request.match_info["account_uid"] != self.account_data["_uid"]:
+        account_data = self._personalize(self.account_data, phone)
+        if request.match_info["account_uid"] != account_data["_uid"]:
             return web.json_response(
                 {"code": "not_found", "message": "Account not found"},
                 status=404,
             )
 
-        return web.json_response(self.account_data)
+        return web.json_response(account_data)
 
     async def classifier_list(self, request: web.Request) -> web.Response:
         self._record(request)
-        unauthorized = self._check_token(request)
-        if unauthorized is not None:
-            return unauthorized
+        if self._authorized_phone(request) is None:
+            return self._unauthorized()
 
         return web.json_response(self.classifiers_data)
 
     async def usermeterreading_list(self, request: web.Request) -> web.Response:
         self._record(request)
-        unauthorized = self._check_token(request)
-        if unauthorized is not None:
-            return unauthorized
+        if self._authorized_phone(request) is None:
+            return self._unauthorized()
 
         await request.json()
         return web.json_response([], status=201)
@@ -137,12 +210,20 @@ class FakePikCloud:
     # ------------------------------------------------------------------
     # Developer helpers (not part of the real API)
     # ------------------------------------------------------------------
+    def _dev_phone(self, request: web.Request) -> str:
+        """Return the phone whose token the developer endpoints report."""
+        return request.query.get("phone") or self.PHONE
+
     async def dev_status(self, request: web.Request) -> web.Response:
         self._record(request)
         return web.json_response(
             {
                 "token_invalidated": self.token_invalidated,
-                "token": None if self.token_invalidated else self.TOKEN,
+                "token": (
+                    None
+                    if self.token_invalidated
+                    else self.token_for_phone(self._dev_phone(request))
+                ),
                 "requests": len(self.requests),
             }
         )
@@ -163,7 +244,7 @@ class FakePikCloud:
         return web.json_response(
             {
                 "token_invalidated": False,
-                "token": self.TOKEN,
+                "token": self.token_for_phone(self._dev_phone(request)),
                 "message": "The original token is accepted again",
             }
         )
