@@ -39,23 +39,23 @@ ENTITY_SERVICE_FIELDS = frozenset(
 
 EXPECTED_ENTITIES = {
     "sensor.test_city_test_street_1_no_000000001_last_payment_000000001": (
-        "last_payment__account__account-0001",
+        "79990000000__last_payment__account__account-0001",
         "pik_comfort",
     ),
     "sensor.test_city_test_street_1_no_000000001_last_receipt_000000001": (
-        "last_receipt__account__account-0001",
+        "79990000000__last_receipt__account__account-0001",
         "pik_comfort",
     ),
     "sensor.test_city_test_street_1_no_000000001_ticket_not_1": (
-        "ticket__ticket__ticket-0001",
+        "79990000000__ticket__ticket__ticket-0001",
         "pik_comfort",
     ),
     "sensor.test_city_test_street_1_no_000000001_cold_water_00000001": (
-        "meter_tariff__meter-0001__1",
+        "79990000000__meter_tariff__meter-0001__1",
         "pik_comfort",
     ),
     "binary_sensor.test_city_test_street_1_no_000000001_no_00000001_cold_water": (
-        "meter__meter__meter-0001",
+        "79990000000__meter__meter__meter-0001",
         "pik_comfort",
     ),
 }
@@ -63,7 +63,7 @@ EXPECTED_ENTITIES = {
 EXPECTED_DEVICES = [
     {
         "name": "№ 000000001",
-        "identifiers": [["pik_comfort", "account-0001"]],
+        "identifiers": [["pik_comfort", "79990000000|account-0001"]],
         "manufacturer": "PIK Comfort",
         "model": "Account",
         "area": "Test City, Test Street, 1",

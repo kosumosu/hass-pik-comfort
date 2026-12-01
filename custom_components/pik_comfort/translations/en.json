@@ -12,6 +12,7 @@
             "unknown_error": "Unknown error: {error_message}",
             "token_ttl_invalid": "Token lifetime must be a positive number of seconds.",
             "device_name_invalid": "Device name must be at least 3 characters long.",
+            "base_url_invalid": "Enter an http:// or https:// address with a host name, without credentials, query or fragment.",
             "password_or_token_required": "Enter either a password or an authentication token, not both and not neither."
         },
         "step": {
@@ -19,6 +20,7 @@
                 "data": {
                     "phone_number": "Phone number",
                     "device_name": "Device name",
+                    "base_url": "Server address",
                     "token": "Auth token"
                 },
                 "description": "Enter your credentials for the PIK Comfort app.\n\nAuth token is optional. Unless it is provided, you will be required to enter password token at the next step.",

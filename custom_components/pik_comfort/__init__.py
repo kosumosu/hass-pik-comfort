@@ -52,6 +52,7 @@ from custom_components.pik_comfort.const import (
     ATTR_SUCCESS,
     ATTR_TICKET_ID,
     CONF_ACCOUNTS,
+    CONF_BASE_URL,
     CONF_BRANCH,
     CONF_CHARGES,
     CONF_DEVICE_NAME,
@@ -64,6 +65,7 @@ from custom_components.pik_comfort.const import (
     DATA_PLATFORM_ENTITY_REGISTRARS,
     DATA_UPDATE_ROUTINES,
     DATA_YAML_CONFIG,
+    DEFAULT_BASE_URL,
     DEFAULT_MAX_RESULTS,
     DEFAULT_NAME_FORMAT_EN_ACCOUNTS,
     DEFAULT_NAME_FORMAT_EN_CHARGES,
@@ -109,6 +111,62 @@ async def async_setup(hass: HomeAssistant, config: ConfigType):
     # @TODO: move placeholder creation here
 
     return True
+
+
+def _migrate_registry_ids(
+    hass: HomeAssistant,
+    config_entry: config_entries.ConfigEntry,
+    phone_number: str,
+) -> None:
+    """Scope registry identifiers to the phone number of the entry.
+
+    Device and entity identifiers used to be global (``account-uid`` and
+    ``last_payment__account__account-uid``). The same account can now belong
+    to different phones, so the phone number is prepended. Entity ids and
+    history are preserved; only the registry keys change.
+    """
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+    scope = phone_number
+    entity_prefix = f"{scope}__"
+    device_prefix = f"{scope}|"
+
+    entity_registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(
+        entity_registry, config_entry.entry_id
+    ):
+        if entity.unique_id.startswith(entity_prefix):
+            continue
+        entity_registry.async_update_entity(
+            entity.entity_id,
+            new_unique_id=entity_prefix + entity.unique_id,
+        )
+
+    device_registry = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(
+        device_registry, config_entry.entry_id
+    ):
+        if device.config_entries != {config_entry.entry_id}:
+            # The device is shared with another entry; rewriting its
+            # identifiers would break that entry.
+            _LOGGER.debug(
+                "Пропуск миграции устройства %s: оно принадлежит нескольким записям",
+                device.id,
+            )
+            continue
+
+        identifiers = set()
+        changed = False
+        for domain, identifier in device.identifiers:
+            if domain == DOMAIN and not identifier.startswith(device_prefix):
+                identifier = device_prefix + identifier
+                changed = True
+            identifiers.add((domain, identifier))
+
+        if changed:
+            device_registry.async_update_device(
+                device.id, new_identifiers=identifiers
+            )
 
 
 async def async_migrate_entry(
@@ -160,6 +218,16 @@ async def async_migrate_entry(
             if scan_interval == DEFAULT_SCAN_INTERVAL
             else {CONF_SCAN_INTERVAL: scan_interval}
         )
+
+    if config_entry.version < 7:
+        # Pin the effective backend address only when it is not the default.
+        effective_base_url = (
+            data.get(CONF_BASE_URL) or PikComfortAPI.BASE_PIK_URL
+        ).rstrip("/")
+        if effective_base_url != DEFAULT_BASE_URL:
+            data[CONF_BASE_URL] = effective_base_url
+
+        _migrate_registry_ids(hass, config_entry, data[CONF_PHONE_NUMBER])
 
     unique_id = config_entry.unique_id or data[CONF_PHONE_NUMBER]
     hass.config_entries.async_update_entry(
@@ -370,6 +438,7 @@ async def async_setup_entry(
     hass_data = hass.data
     phone_number, auth_token = data[CONF_PHONE_NUMBER], data[CONF_TOKEN]
     device_name = data[CONF_DEVICE_NAME]
+    base_url = data.get(CONF_BASE_URL) or PikComfortAPI.BASE_PIK_URL
     scan_interval = config_entry.options.get(
         CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
     )
@@ -383,6 +452,7 @@ async def async_setup_entry(
         token=auth_token,
         session=async_get_clientsession(hass),
         device_name=device_name,
+        base_url=base_url,
     )
 
     try:
@@ -396,6 +466,7 @@ async def async_setup_entry(
 
     # Create placeholders
     final_config = dict(data)
+    final_config[CONF_BASE_URL] = base_url
     final_config[CONF_SCAN_INTERVAL] = scan_interval
     hass_data.setdefault(DOMAIN, {})[entry_id] = api_object
     hass_data.setdefault(DATA_ENTITIES, {})[entry_id] = {}
@@ -440,8 +511,10 @@ async def async_remove_config_entry_device(
     account is detached). Such devices can be removed by the user; devices that
     still belong to the account are protected.
     """
+    phone_number = config_entry.data.get(CONF_PHONE_NUMBER)
+    prefix = f"{phone_number}|"
     account_ids = {
-        identifier
+        identifier[len(prefix):] if identifier.startswith(prefix) else identifier
         for domain, identifier in device_entry.identifiers
         if domain == DOMAIN
     }

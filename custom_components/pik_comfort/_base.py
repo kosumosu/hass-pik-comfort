@@ -58,9 +58,12 @@ class BasePikComfortEntity(Entity, ABC):
 
     @property
     def device_info(self) -> Dict[str, Any]:
+        phone_number = self.hass.data[DATA_FINAL_CONFIG][self._config_entry_id][
+            CONF_PHONE_NUMBER
+        ]
         device_info = {
             "manufacturer": "PIK Comfort",
-            "identifiers": {(DOMAIN, self.account_id)},
+            "identifiers": {(DOMAIN, f"{phone_number}|{self.account_id}")},
             "model": "Account",
         }
 
@@ -75,6 +78,18 @@ class BasePikComfortEntity(Entity, ABC):
                     device_info["name"] = "№ " + account_number
 
         return device_info
+
+    @property
+    def unique_id_prefix(self) -> str:
+        """Return the per-entry prefix for entity unique ids.
+
+        The same account can be served by several phone numbers, so the phone
+        number scopes every registry key of this entry.
+        """
+        phone_number = self.hass.data[DATA_FINAL_CONFIG][self._config_entry_id][
+            CONF_PHONE_NUMBER
+        ]
+        return f"{phone_number}__"
 
     @property
     @abstractmethod

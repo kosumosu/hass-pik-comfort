@@ -12,11 +12,13 @@ from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
+from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.config_flow import (
     CONF_REQUEST_NEW_TOKEN,
     CONF_TOKEN_TTL,
 )
 from custom_components.pik_comfort.const import (
+    CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
     DATA_FINAL_CONFIG,
@@ -86,8 +88,74 @@ async def test_full_config_flow_with_password(
     assert CONF_PASSWORD not in result["data"]
     assert result["data"][CONF_DEVICE_NAME] == "pytest-device"
     assert CONF_SCAN_INTERVAL not in result["data"]
+    assert CONF_BASE_URL not in result["data"]
     assert result["options"] == {}
     assert result["result"].unique_id == pik_credentials.phone
+
+
+@pytest.mark.fake_cloud
+async def test_custom_base_url_is_stored(
+    hass, pik_cloud, pik_credentials: Credentials
+):
+    """An explicitly entered backend address is pinned to the entry."""
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_DEVICE_NAME: "pytest-device",
+            CONF_TOKEN: pik_credentials.token,
+            CONF_BASE_URL: base_url + "/",
+        },
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_BASE_URL] == base_url
+
+
+async def test_user_form_suggests_default_base_url(hass, pik_cloud):
+    """The form offers the effective default backend address."""
+    result = await _start_user_flow(hass)
+
+    markers = {
+        marker.schema: marker for marker in result["data_schema"].schema
+    }
+    assert (
+        markers[CONF_BASE_URL].description["suggested_value"]
+        == PikComfortAPI.BASE_PIK_URL
+    )
+
+
+@pytest.mark.fake_cloud
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "ftp://example.com",
+        "http://",
+        "http://user:password@example.com",
+        "http://example.com/api?query=1",
+        "http://example.com/#fragment",
+    ],
+)
+async def test_invalid_base_url_is_rejected(
+    hass, pik_cloud, pik_credentials: Credentials, base_url: str
+):
+    """Malformed addresses are rejected instead of reaching the network."""
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_DEVICE_NAME: "pytest-device",
+            CONF_TOKEN: pik_credentials.token,
+            CONF_BASE_URL: base_url,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_BASE_URL: "base_url_invalid"}
 
 
 async def test_password_form_is_json_serializable(

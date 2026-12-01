@@ -27,6 +27,8 @@ import attr
 from multidict import CIMultiDict
 from pytz import timezone
 
+from custom_components.pik_comfort.const import DEFAULT_BASE_URL
+
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_SDK_VERSION: Final = 30
@@ -95,7 +97,7 @@ class PikComfortAPI:
     # The override is meant for local development and tests: point the
     # integration at a fake cloud instead of the real one.
     BASE_PIK_URL: ClassVar[str] = os.environ.get(
-        "PIK_COMFORT_BASE_URL", "https://new-api.pik-software.ru"
+        "PIK_COMFORT_BASE_URL", DEFAULT_BASE_URL
     )
     # The cloud expects requests from the official Android app. These headers
     # are sent with every request because the aiohttp session is shared with
@@ -114,6 +116,7 @@ class PikComfortAPI:
             *,
             session: aiohttp.ClientSession,
             device_name: Optional[str] = None,
+            base_url: Optional[str] = None,
             version_name: str = DEFAULT_VERSION_NAME,
             version_code: int = DEFAULT_VERSION_CODE,
             sdk_version: int = DEFAULT_SDK_VERSION,
@@ -121,6 +124,9 @@ class PikComfortAPI:
         self.username = username
         self.token = token
         self._authentication_ttl = authentication_ttl
+        # An explicit URL makes the entry independent of the environment and
+        # lets several entries talk to different backends.
+        self.base_url = (base_url or self.BASE_PIK_URL).rstrip("/")
 
         self.sdk_version = sdk_version
         self.device_name = device_name or get_random_device_name()
@@ -182,7 +188,7 @@ class PikComfortAPI:
             method: Optional[str] = None,
             **kwargs,
     ):
-        full_url = self.BASE_PIK_URL + sub_url
+        full_url = self.base_url + sub_url
 
         if action_title is None:
             action_title = f"request to {full_url}"

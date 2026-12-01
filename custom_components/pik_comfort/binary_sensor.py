@@ -178,7 +178,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
     @property
     @final
     def unique_id(self) -> str:
-        return "meter__" + self.meter_type + "__" + self.meter_id
+        return self.unique_id_prefix + "meter__" + self.meter_type + "__" + self.meter_id
 
     # @property
     # def unit_of_measurement(self) -> str:

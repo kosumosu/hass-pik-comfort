@@ -11,6 +11,7 @@ from homeassistant.helpers import entity_registry as er
 
 from custom_components.pik_comfort import async_migrate_entry
 from custom_components.pik_comfort.const import (
+    CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
     DATA_FINAL_CONFIG,
@@ -22,11 +23,11 @@ from custom_components.pik_comfort.const import (
 from .conftest import Credentials
 
 EXPECTED_FAKE_ENTITIES = {
-    "last_payment__account__account-0001",
-    "last_receipt__account__account-0001",
-    "ticket__ticket__ticket-0001",
-    "meter_tariff__meter-0001__1",
-    "meter__meter__meter-0001",
+    "79990000000__last_payment__account__account-0001",
+    "79990000000__last_receipt__account__account-0001",
+    "79990000000__ticket__ticket__ticket-0001",
+    "79990000000__meter_tariff__meter-0001__1",
+    "79990000000__meter__meter__meter-0001",
 }
 
 
@@ -78,11 +79,11 @@ async def test_setup_creates_expected_entities(
         for unique_id in EXPECTED_FAKE_ENTITIES
     }
 
-    assert states["last_payment__account__account-0001"].state == "accepted"
-    assert states["last_receipt__account__account-0001"].state == "600.0"
-    assert states["ticket__ticket__ticket-0001"].state == "received"
-    assert states["meter_tariff__meter-0001__1"].state == "123.45"
-    assert states["meter__meter__meter-0001"].state == "on"
+    assert states["79990000000__last_payment__account__account-0001"].state == "accepted"
+    assert states["79990000000__last_receipt__account__account-0001"].state == "600.0"
+    assert states["79990000000__ticket__ticket__ticket-0001"].state == "received"
+    assert states["79990000000__meter_tariff__meter-0001__1"].state == "123.45"
+    assert states["79990000000__meter__meter__meter-0001"].state == "on"
 
 
 async def test_different_phones_get_separate_devices(
@@ -98,7 +99,7 @@ async def test_different_phones_get_separate_devices(
     other_entry = MockConfigEntry(
         domain=DOMAIN,
         title="+7 (999) 111-22-33",
-        version=6,
+        version=7,
         unique_id=other_phone,
         data={
             CONF_PHONE_NUMBER: other_phone,
@@ -122,8 +123,8 @@ async def test_different_phones_get_separate_devices(
         f"№ {other_phone}",
     }
     assert {tuple(device.identifiers) for device in devices} == {
-        ((DOMAIN, "account-0001"),),
-        ((DOMAIN, f"account-0001-{other_phone}"),),
+        ((DOMAIN, f"{mock_config_entry.data[CONF_PHONE_NUMBER]}|account-0001"),),
+        ((DOMAIN, f"{other_phone}|account-0001-{other_phone}"),),
     }
 
     registry = er.async_get(hass)
@@ -135,6 +136,160 @@ async def test_different_phones_get_separate_devices(
     assert len(entities) == 10
     assert len({entity.unique_id for entity in entities}) == 10
     assert len({entity.entity_id for entity in entities}) == 10
+
+
+@pytest.mark.fake_cloud
+async def test_entry_uses_its_own_base_url(
+    hass, pik_cloud, entry_data, monkeypatch
+):
+    """A custom backend address from the entry wins over the global default."""
+    from custom_components.pik_comfort.api import PikComfortAPI
+    from pytest_homeassistant.common import MockConfigEntry
+
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+    data = dict(entry_data)
+    data[CONF_BASE_URL] = base_url
+
+    # The global default now points nowhere: only the entry URL can work.
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://127.0.0.1:1")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=7,
+        unique_id=data[CONF_PHONE_NUMBER],
+        data=data,
+    )
+    await _setup_entry(hass, entry)
+
+    api_object = hass.data[DOMAIN][entry.entry_id]
+    assert api_object.base_url == base_url
+    assert api_object.info is not None
+
+
+@pytest.mark.fake_cloud
+async def test_entries_can_use_different_backends(
+    hass, pik_cloud, entry_data, aiohttp_client
+):
+    """Two entries can talk to two independent clouds at the same time."""
+    from pytest_homeassistant.common import MockConfigEntry
+
+    from tests.fake_cloud import FakePikCloud
+
+    first_url = str(pik_cloud.client.make_url("")).rstrip("/")
+    second_cloud = FakePikCloud()
+    second_client = await aiohttp_client(second_cloud.create_app())
+    second_url = str(second_client.make_url("")).rstrip("/")
+    second_phone = "79991112233"
+
+    first_entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=7,
+        unique_id=entry_data[CONF_PHONE_NUMBER],
+        data={**entry_data, CONF_BASE_URL: first_url},
+    )
+    second_entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=7,
+        unique_id=second_phone,
+        data={
+            CONF_PHONE_NUMBER: second_phone,
+            CONF_TOKEN: FakePikCloud.token_for_phone(second_phone),
+            CONF_DEVICE_NAME: "pytest-device-2",
+            CONF_BASE_URL: second_url,
+        },
+    )
+
+    await _setup_entry(hass, first_entry)
+    await _setup_entry(hass, second_entry)
+
+    assert hass.data[DOMAIN][first_entry.entry_id].base_url == first_url
+    assert hass.data[DOMAIN][second_entry.entry_id].base_url == second_url
+    assert pik_cloud.requests
+    assert second_cloud.requests
+
+
+async def test_migrate_v6_pins_custom_base_url(hass, monkeypatch):
+    """A non-default effective backend is stored on the entry."""
+    from custom_components.pik_comfort.api import PikComfortAPI
+    from pytest_homeassistant.common import MockConfigEntry
+
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://fake.local:8765")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=6,
+        data={
+            CONF_PHONE_NUMBER: "79990000000",
+            CONF_TOKEN: "test-migration-token",
+            CONF_DEVICE_NAME: "existing-device",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry)
+
+    assert entry.version == 7
+    assert entry.data[CONF_BASE_URL] == "http://fake.local:8765"
+
+
+async def test_migrate_v6_scopes_registry_ids(hass):
+    """Registry keys get the phone number; entity ids and history survive."""
+    from homeassistant.helpers import (
+        device_registry as dr,
+        entity_registry as er,
+    )
+    from pytest_homeassistant.common import MockConfigEntry
+
+    phone_number = "79990000000"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=6,
+        unique_id=phone_number,
+        data={
+            CONF_PHONE_NUMBER: phone_number,
+            CONF_TOKEN: "test-migration-token",
+            CONF_DEVICE_NAME: "existing-device",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    entity_registry = er.async_get(hass)
+    entity = entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "last_payment__account__account-0001",
+        config_entry=entry,
+        suggested_object_id="payment",
+    )
+    entity_id = entity.entity_id
+
+    device_registry = dr.async_get(hass)
+    device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "account-0001")},
+    )
+    device_id = device.id
+
+    assert await async_migrate_entry(hass, entry)
+
+    assert (
+        entity_registry.async_get(entity_id).unique_id
+        == f"{phone_number}__last_payment__account__account-0001"
+    )
+    assert device_registry.async_get(device_id).identifiers == {
+        (DOMAIN, f"{phone_number}|account-0001")
+    }
+
+    # Running the same migration again must not add the prefix twice.
+    hass.config_entries.async_update_entry(entry, version=6)
+    assert await async_migrate_entry(hass, entry)
+    assert (
+        entity_registry.async_get(entity_id).unique_id
+        == f"{phone_number}__last_payment__account__account-0001"
+    )
+    assert device_registry.async_get(device_id).identifiers == {
+        (DOMAIN, f"{phone_number}|account-0001")
+    }
 
 
 @pytest.mark.fake_cloud
@@ -232,7 +387,7 @@ async def test_services_are_registered(hass, pik_cloud, mock_config_entry):
         assert hass.services.has_service(DOMAIN, "push_readings")
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
 async def test_migrate_entry(hass, version: int):
     """Older config entries are migrated to the current schema."""
     from pytest_homeassistant.common import MockConfigEntry
@@ -255,7 +410,7 @@ async def test_migrate_entry(hass, version: int):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 6
+    assert entry.version == 7
     assert entry.unique_id == phone_number
     assert entry.data[CONF_PHONE_NUMBER] == phone_number
     assert entry.data[CONF_TOKEN] == token
@@ -263,6 +418,7 @@ async def test_migrate_entry(hass, version: int):
     if version >= 3:
         assert entry.data[CONF_DEVICE_NAME] == "existing-device"
     assert CONF_SCAN_INTERVAL not in entry.data
+    assert CONF_BASE_URL not in entry.data
     assert CONF_USERNAME not in entry.data
     # The default interval is implicit and must not be stored.
     assert entry.options == {}
@@ -286,7 +442,7 @@ async def test_migrate_v4_custom_scan_interval_goes_to_options(hass):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 6
+    assert entry.version == 7
     assert entry.unique_id == "79990000000"
     assert CONF_SCAN_INTERVAL not in entry.data
     assert entry.options == {CONF_SCAN_INTERVAL: 120}
@@ -316,7 +472,7 @@ async def test_migrate_v4_merges_legacy_options(hass):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 6
+    assert entry.version == 7
     assert entry.unique_id == "79990000000"
     assert entry.data == {
         CONF_PHONE_NUMBER: "79990000000",

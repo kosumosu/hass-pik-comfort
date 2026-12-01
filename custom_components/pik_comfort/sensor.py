@@ -190,7 +190,7 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
 
     @property
     def unique_id(self) -> str:
-        return f"last_payment__{self.account_type}__{self.account_id}"
+        return f"{self.unique_id_prefix}last_payment__{self.account_type}__{self.account_id}"
 
     @property
     def available(self) -> bool:
@@ -266,7 +266,7 @@ class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
 
     @property
     def unique_id(self) -> str:
-        return f"ticket__{self.ticket_type}__{self.ticket_id}"
+        return f"{self.unique_id_prefix}ticket__{self.ticket_type}__{self.ticket_id}"
 
     @property
     def available(self) -> bool:
@@ -371,7 +371,7 @@ class PikComfortLastReceiptSensor(SensorEntity, BasePikComfortEntity):
 
     @property
     def unique_id(self) -> str:
-        return f"last_receipt__{self.account_type}__{self.account_id}"
+        return f"{self.unique_id_prefix}last_receipt__{self.account_type}__{self.account_id}"
 
     @property
     def available(self) -> bool:
@@ -505,7 +505,7 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
     @property
     @final
     def unique_id(self) -> str:
-        return f"meter_tariff__{self.meter_id}__{self.tariff_type}"
+        return f"{self.unique_id_prefix}meter_tariff__{self.meter_id}__{self.tariff_type}"
 
     @property
     @final

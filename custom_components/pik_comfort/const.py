@@ -101,6 +101,7 @@ DEFAULT_NAME_FORMAT_RU_SERVICE_CHARGES: Final = (
     "{account_code_short} {type_ru_cap} - {service_name}"
 )
 
+DEFAULT_BASE_URL: Final = "https://new-api.pik-software.ru"
 DEFAULT_MAX_INDICATIONS: Final = 3
 DEFAULT_SCAN_INTERVAL: Final = 60 * 60 * 24  # 24 hours
 MIN_SCAN_INTERVAL: Final = 30  # 30 seconds
@@ -120,6 +121,7 @@ ATTR_SERVICES: Final = "services"
 CONF_BRANCH: Final = "branch"
 DATA_PLATFORM_ENTITY_REGISTRARS: Final = DOMAIN + "_platform_entity_registrars"
 CONF_DEVICE_NAME: Final = "device_name"
+CONF_BASE_URL: Final = "base_url"
 CONF_SDK_VERSION: Final = "sdk_version"
 ATTR_CLASSIFIER_ID: Final = "classifier_id"
 ATTR_IGNORE_CLASSIFIER_CHECK: Final = "ignore_classifier_check"

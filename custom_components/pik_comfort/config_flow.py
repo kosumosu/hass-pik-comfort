@@ -3,6 +3,7 @@ import re
 from abc import ABC, abstractmethod
 from time import time
 from typing import Any, ClassVar, Dict, Final, Mapping, Optional, Tuple
+from urllib.parse import urlsplit
 
 import voluptuous as vol
 from homeassistant.config_entries import (
@@ -25,8 +26,10 @@ from custom_components.pik_comfort.api import (
     is_auth_error,
 )
 from custom_components.pik_comfort.const import (
+    CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
+    DEFAULT_BASE_URL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MIN_SCAN_INTERVAL,
@@ -56,6 +59,37 @@ def _parse_token_ttl(value: Any) -> Optional[int]:
     if ttl < 1:
         raise ValueError("token_ttl_invalid")
     return ttl
+
+
+def _normalize_base_url(value: Any) -> Optional[str]:
+    """Validate an optional backend address and drop a trailing slash.
+
+    Only the shape of the URL is checked, to catch typos: the person who
+    enters a custom backend is responsible for what it points at. An empty
+    value means "use the default backend".
+    """
+    base_url = (value or "").strip()
+    if not base_url:
+        return None
+
+    try:
+        parts = urlsplit(base_url)
+        host = parts.hostname
+    except ValueError as error:
+        raise ValueError("base_url_invalid") from error
+
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.netloc
+        or not host
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("base_url_invalid")
+
+    return base_url.rstrip("/")
 
 
 def _format_phone_number(phone_number: str) -> str:
@@ -103,6 +137,7 @@ class _WithOTPInput(FlowHandler, ABC):
         self._device_name: str = get_random_device_name()
         self._phone_number: Optional[str] = None
         self._auth_token: Optional[str] = None
+        self._base_url: Optional[str] = None
 
     @abstractmethod
     def _create_entry(self) -> Dict[str, Any]:
@@ -126,6 +161,7 @@ class _WithOTPInput(FlowHandler, ABC):
                     api_object = PikComfortAPI(
                         username=phone_number,
                         device_name=self._device_name,
+                        base_url=self._base_url,
                         session=async_get_clientsession(self.hass),
                     )
                     await api_object.async_authenticate(
@@ -173,6 +209,7 @@ class _WithOTPInput(FlowHandler, ABC):
         api_object = PikComfortAPI(
             username=phone_number,
             token=auth_token,
+            base_url=self._base_url,
             session=async_get_clientsession(self.hass),
         )
         if not api_object.is_authenticated:
@@ -194,7 +231,7 @@ class _WithOTPInput(FlowHandler, ABC):
 class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
     """Configuration flow for the `pik_comfort` integration"""
 
-    VERSION: ClassVar[int] = 6
+    VERSION: ClassVar[int] = 7
 
     def __init__(self) -> None:
         super().__init__()
@@ -206,13 +243,19 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         assert auth_token is not None, "Auth token not filled"
         assert phone_number is not None, "Phone number not filled"
 
+        data = {
+            CONF_PHONE_NUMBER: phone_number,
+            CONF_TOKEN: auth_token,
+            CONF_DEVICE_NAME: self._device_name,
+        }
+        # The default backend is implicit, just like the default scan
+        # interval. Only a custom address is pinned to the entry.
+        if self._base_url and self._base_url != DEFAULT_BASE_URL:
+            data[CONF_BASE_URL] = self._base_url
+
         return self.async_create_entry(
             title=_format_phone_number(phone_number),
-            data={
-                CONF_PHONE_NUMBER: phone_number,
-                CONF_TOKEN: auth_token,
-                CONF_DEVICE_NAME: self._device_name,
-            },
+            data=data,
         )
 
     async def async_step_user(
@@ -223,6 +266,12 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         error_message = None
 
         if user_input:
+            self._base_url = None
+            try:
+                self._base_url = _normalize_base_url(user_input.get(CONF_BASE_URL))
+            except ValueError:
+                errors[CONF_BASE_URL] = "base_url_invalid"
+
             phone_number = re.sub(r"\D", "", user_input[CONF_PHONE_NUMBER])
 
             if len(phone_number) == 13 and phone_number[:2] == "00":
@@ -236,7 +285,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
             if len(phone_number) != 11 or phone_number[0] != "7":
                 _LOGGER.error(f"Неправильный номер телефона: {phone_number}")
                 errors[CONF_PHONE_NUMBER] = "phone_number_invalid"
-            else:
+            elif not errors:
                 self._device_name = user_input[CONF_DEVICE_NAME]
                 self._auth_token = (user_input.get(CONF_TOKEN) or "").strip() or None
                 self._phone_number = phone_number
@@ -251,21 +300,34 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
                         phone_number, error
                     )
 
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_PHONE_NUMBER,
+                    default=(user_input or {}).get(CONF_PHONE_NUMBER),
+                ): cv.string,
+                vol.Optional(CONF_BASE_URL): cv.string,
+                vol.Optional(CONF_TOKEN): str,
+                vol.Required(
+                    CONF_DEVICE_NAME,
+                    default=self._device_name,
+                ): vol.All(cv.string, vol.Length(min=3)),
+            }
+        )
+        schema = self.add_suggested_values_to_schema(
+            schema,
+            {
+                CONF_BASE_URL: (
+                    user_input.get(CONF_BASE_URL, "")
+                    if user_input is not None
+                    else PikComfortAPI.BASE_PIK_URL
+                )
+            },
+        )
+
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_PHONE_NUMBER,
-                        default=(user_input or {}).get(CONF_PHONE_NUMBER),
-                    ): cv.string,
-                    vol.Optional(CONF_TOKEN): str,
-                    vol.Required(
-                        CONF_DEVICE_NAME,
-                        default=self._device_name,
-                    ): vol.All(cv.string, vol.Length(min=3)),
-                }
-            ),
+            data_schema=schema,
             errors=errors,
             description_placeholders={
                 "error_code": error_code,
@@ -310,6 +372,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         """Start re-authorization after the cloud rejected the stored token."""
         self._phone_number = entry_data[CONF_PHONE_NUMBER]
         self._device_name = entry_data[CONF_DEVICE_NAME]
+        self._base_url = entry_data.get(CONF_BASE_URL)
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -391,6 +454,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
             username=self._phone_number,
             token=auth_token,
             device_name=self._device_name,
+            base_url=self._base_url,
             session=async_get_clientsession(self.hass),
         )
         if password is not None:
@@ -416,6 +480,7 @@ class PikComfortOptionsFlow(OptionsFlowWithReload, _WithOTPInput):
         self._device_name: str = config_entry.data[CONF_DEVICE_NAME]
         self._phone_number: str = config_entry.data[CONF_PHONE_NUMBER]
         self._auth_token: str = config_entry.data[CONF_TOKEN]
+        self._base_url: Optional[str] = config_entry.data.get(CONF_BASE_URL)
         self._scan_interval: int = config_entry.options.get(
             CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
         )
