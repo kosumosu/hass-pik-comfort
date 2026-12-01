@@ -24,6 +24,7 @@ from homeassistant.core import ServiceCall, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.typing import ConfigType
 
 from custom_components.pik_comfort.api import (
@@ -425,6 +426,34 @@ async def async_setup_entry(
 
     _LOGGER.debug(log_prefix + "Применение конфигурации успешно")
     return True
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant,
+    config_entry: config_entries.ConfigEntry,
+    device_entry: DeviceEntry,
+) -> bool:
+    """Allow deleting devices the cloud no longer returns.
+
+    Home Assistant keeps devices and entities in its registry after they
+    disappear from the API (for example, after switching the backend or when an
+    account is detached). Such devices can be removed by the user; devices that
+    still belong to the account are protected.
+    """
+    account_ids = {
+        identifier
+        for domain, identifier in device_entry.identifiers
+        if domain == DOMAIN
+    }
+    if not account_ids:
+        return False
+
+    api_object = hass.data.get(DOMAIN, {}).get(config_entry.entry_id)
+    info = getattr(api_object, "info", None)
+    if info is None:
+        return True
+
+    return not account_ids & {account.id for account in info.accounts}
 
 
 async def async_unload_entry(

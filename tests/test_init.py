@@ -137,6 +137,32 @@ async def test_different_phones_get_separate_devices(
     assert len({entity.entity_id for entity in entities}) == 10
 
 
+@pytest.mark.fake_cloud
+async def test_stale_devices_can_be_removed(hass, pik_cloud, mock_config_entry):
+    """Devices the cloud no longer returns can be deleted, current ones cannot."""
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.pik_comfort import async_remove_config_entry_device
+
+    await _setup_entry(hass, mock_config_entry)
+
+    registry = dr.async_get(hass)
+    [current_device] = dr.async_entries_for_config_entry(
+        registry, mock_config_entry.entry_id
+    )
+    stale_device = registry.async_get_or_create(
+        config_entry_id=mock_config_entry.entry_id,
+        identifiers={(DOMAIN, "account-9999")},
+    )
+
+    assert not await async_remove_config_entry_device(
+        hass, mock_config_entry, current_device
+    )
+    assert await async_remove_config_entry_device(
+        hass, mock_config_entry, stale_device
+    )
+
+
 async def test_setup_fails_with_invalid_token(
     hass,
     pik_cloud,
