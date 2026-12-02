@@ -588,6 +588,27 @@ class InfoResult(_BaseIdentifiableModel):
         return accounts_json_data
 
 
+def _prepare_account_sections(
+    json_data: Mapping[str, Any],
+) -> Tuple[List[Mapping[str, Any]], Optional[Mapping[str, Any]]]:
+    """Extract optional account sections without assuming their schema.
+
+    The cloud returns ``notifications`` as a list and ``insurance`` as either
+    an object or ``null``. No entity consumes them yet, so they are stored as
+    plain JSON objects instead of speculative typed models.
+    """
+    notifications = [
+        dict(item)
+        for item in json_data.get("notifications") or []
+        if isinstance(item, Mapping)
+    ]
+    insurance_data = json_data.get("insurance")
+    insurance = (
+        dict(insurance_data) if isinstance(insurance_data, Mapping) else None
+    )
+    return notifications, insurance
+
+
 @attr.s(slots=True)
 class PikComfortAccount(_BaseIdentifiableModel):
     banned: bool = attr.ib()
@@ -627,9 +648,9 @@ class PikComfortAccount(_BaseIdentifiableModel):
     payments: List["PikComfortPayment"] = attr.ib()
     receipts: List["PikComfortReceipt"] = attr.ib()
     meters: List["PikComfortMeter"] = attr.ib()
-    account_notifications: List["AccountNotification"] = attr.ib()
+    notifications: List[Mapping[str, Any]] = attr.ib()
     tickets: List["PikComfortTicket"] = attr.ib()
-    insurance: Optional["Insurance"] = attr.ib(default=None)
+    insurance: Optional[Mapping[str, Any]] = attr.ib(default=None)
 
     @property
     def last_payment(self) -> Optional["PikComfortPayment"]:
@@ -705,6 +726,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
         payments = await PikComfortPayment.create_from_json_list(
             json_data["payments"], api_object
         )
+        notifications, insurance = _prepare_account_sections(json_data)
 
         return cls(
             api=api_object,
@@ -748,7 +770,8 @@ class PikComfortAccount(_BaseIdentifiableModel):
             receipts=receipts,
             meters=meters,
             payments=payments,
-            account_notifications=[],
+            notifications=notifications,
+            insurance=insurance,
         )
 
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
@@ -807,6 +830,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
         self.chat_schedule_description = json_data["chat_schedule_description"]
         self.emergency_phone_number = json_data["emergency_phone_number"]
         self.linked_at = linked_at
+        self.notifications, self.insurance = _prepare_account_sections(json_data)
 
     async def async_create_ticket(
             self,
@@ -1698,60 +1722,12 @@ class PaymentPointDetails(_BaseModel):
 
 
 @attr.s(slots=True)
-class Insurance:
-    # @TODO
-    _id: str = attr.ib()
-    _type: str = attr.ib()
-    is_active: bool = attr.ib()
-    in_progress: bool = attr.ib()
-    is_paid: bool = attr.ib()
-    rate: float = attr.ib()
-
-
-@attr.s(slots=True)
 class HotCategory:
     _id: str = attr.ib()
     _type: str = attr.ib()
     title: str = attr.ib()
     icon_name: str = attr.ib()
     classifier_id: str = attr.ib()
-
-
-@attr.s(slots=True)
-class AccountNotification:
-    _id: str = attr.ib()
-    _type: str = attr.ib()
-    created: str = attr.ib()
-    title: str = attr.ib()
-    short_text: str = attr.ib()
-    date_to: None = attr.ib()
-    scopes: List[int] = attr.ib()
-    notification_type: int = attr.ib()
-    full_text: str = attr.ib()
-    image_x2: None = attr.ib()
-    is_urgent: bool = attr.ib()
-    is_viewed: bool = attr.ib()
-    actions: List["Action"] = attr.ib()
-    date_from: Optional[str] = attr.ib(default=None)
-    image: Optional["PikComfortAttachmentImage"] = attr.ib(default=None)
-    image_x1: Optional["PikComfortAttachmentImage"] = attr.ib(default=None)
-
-
-@attr.s(slots=True)
-class Action:
-    _id: str = attr.ib()
-    _type: str = attr.ib()
-    device_type: int = attr.ib()
-    action_type: int = attr.ib()
-    payload: str = attr.ib()
-    button_type: int = attr.ib()
-    button_title: str = attr.ib()
-    data: Optional["Datum"] = attr.ib(default=None)
-
-
-@attr.s(slots=True)
-class Datum:
-    reason: str = attr.ib()
 
 
 @attr.s(slots=True)

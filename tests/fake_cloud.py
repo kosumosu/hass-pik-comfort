@@ -44,6 +44,8 @@ class FakePikCloud:
         "record-0001",
         "meter-0001",
         "ticket-0001",
+        "notification-0001",
+        "insurance-0001",
     )
 
     def __init__(self) -> None:

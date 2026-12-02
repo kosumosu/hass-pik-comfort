@@ -225,6 +225,33 @@ async def test_push_readings_refreshes_the_meter_state(
     assert hass.states.get(tariff_entity_id).state == "130.0"
 
 
+async def test_coordinator_refresh_updates_notifications_and_insurance(
+    hass, pik_cloud: FakePikCloud, mock_config_entry
+) -> None:
+    """Optional account sections follow the server across refreshes."""
+    await _setup_entry(hass, mock_config_entry)
+    account = mock_config_entry.runtime_data.api_object.info.accounts[0]
+
+    assert account.notifications == pik_cloud.account_data["notifications"]
+    assert account.insurance == pik_cloud.account_data["insurance"]
+
+    pik_cloud.account_data["notifications"][0]["title"] = "Updated notification"
+    pik_cloud.account_data["insurance"]["is_paid"] = False
+    await mock_config_entry.runtime_data.coordinator.async_update(force=True)
+    await hass.async_block_till_done()
+
+    assert account.notifications[0]["title"] == "Updated notification"
+    assert account.insurance["is_paid"] is False
+
+    pik_cloud.account_data["notifications"] = []
+    pik_cloud.account_data["insurance"] = None
+    await mock_config_entry.runtime_data.coordinator.async_update(force=True)
+    await hass.async_block_till_done()
+
+    assert account.notifications == []
+    assert account.insurance is None
+
+
 async def test_coordinator_refresh_updates_the_last_payment(
     hass, pik_cloud: FakePikCloud, mock_config_entry
 ) -> None:

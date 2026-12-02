@@ -186,5 +186,19 @@
       "attachments": [],
       "comments": []
     }
-  ]
+  ],
+  "notifications": [
+    {
+      "_uid": "notification-0001",
+      "_type": "notification",
+      "title": "Test notification",
+      "is_viewed": false
+    }
+  ],
+  "insurance": {
+    "_uid": "insurance-0001",
+    "_type": "insurance",
+    "is_active": true,
+    "is_paid": true
+  }
 }
