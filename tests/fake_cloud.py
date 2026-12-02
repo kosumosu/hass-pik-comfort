@@ -52,6 +52,7 @@ class FakePikCloud:
         self.classifiers_data = load_fixture("classifiers.json")
         self.requests: list[dict[str, Any]] = []
         self.token_auth_requests: list[dict[str, Any]] = []
+        self.readings_requests: list[list[dict[str, Any]]] = []
         self.dashboard_error: dict[str, Any] | None = None
         # Simulates an expired token: while set, every authorized request
         # returns 401 until the client logs in again.
@@ -204,8 +205,30 @@ class FakePikCloud:
         if self._authorized_phone(request) is None:
             return self._unauthorized()
 
-        await request.json()
+        payload = await request.json()
+        self.readings_requests.append(payload)
+        self._apply_readings(payload)
         return web.json_response([], status=201)
+
+    def _apply_readings(self, payload: list[dict[str, Any]]) -> None:
+        """Store submitted readings so the next account request returns them."""
+        for reading in payload:
+            meter = next(
+                (
+                    meter
+                    for meter in self.account_data["meters"]
+                    if meter["_uid"] == reading["meter"]
+                ),
+                None,
+            )
+            if meter is None:
+                continue
+
+            for tariff in meter["tariffs"]:
+                if tariff["type"] == reading["tariff_type"]:
+                    tariff["value"] = reading["value"]
+                    tariff["user_value"] = reading["value"]
+                    break
 
     # ------------------------------------------------------------------
     # Developer helpers (not part of the real API)
