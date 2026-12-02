@@ -805,7 +805,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
         self.premise_number = json_data["premise_number"]
         self.has_account_number = json_data["has_account_number"]
         self.import_id = json_data["import_id"]
-        self.number = json_data["number"]
+        self.number = json_data.get("number") or None
         self.debt = json_data["debt"]
         self.last_readings_date = last_readings_date
         self.last_turnover_date = last_turnover_date

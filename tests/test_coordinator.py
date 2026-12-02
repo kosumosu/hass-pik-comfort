@@ -135,6 +135,24 @@ async def test_failed_refresh_skips_reconciliation(hass, pik_cloud, mock_config_
     assert set(_entity_states(hass, mock_config_entry)) == {"unavailable"}
 
 
+async def test_refresh_tolerates_missing_account_number(
+    hass, pik_cloud, mock_config_entry
+):
+    """An optional account number can disappear on a later refresh."""
+    await _setup_entry(hass, mock_config_entry)
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    account = coordinator.api_object.info.accounts[0]
+    assert account.number is not None
+
+    pik_cloud.account_data.pop("number")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert account.number is None
+
+
 async def test_concurrent_updates_share_one_request(
     hass, pik_cloud, mock_config_entry
 ):
