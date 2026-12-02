@@ -441,23 +441,39 @@ unitsMap = {
     "Гкал": {"unit": "GJ", "scale": 4.1868},
 }
 
+_UNKNOWN_UNITS: set[str] = set()
+
+
+def _unit_details(unit_name: str) -> Optional[Mapping[str, Any]]:
+    """Return the conversion rule for a meter unit, if one is known.
+
+    Unknown units are passed through unchanged instead of breaking the state
+    update with a ``KeyError``. The warning is emitted once per unit so a
+    stray value does not flood the log on every refresh.
+    """
+    details = unitsMap.get(unit_name)
+    if details is None and unit_name not in _UNKNOWN_UNITS:
+        _UNKNOWN_UNITS.add(unit_name)
+        _LOGGER.warning(
+            "Unknown meter unit %r, values are used without conversion",
+            unit_name,
+        )
+    return details
+
 
 class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
-    tariff: Tariff
-    meter: PikComfortMeter
-
     def __init__(
             self,
             config_entry: PikComfortConfigEntry,
             account_type: str,
             account_id: str,
             meter_id: str,
-            tariff_type: str,
+            tariff_type: int,
     ) -> None:
         SensorEntity.__init__(self)
         BasePikComfortEntity.__init__(self, config_entry, account_type, account_id)
         self.meter_id: str = meter_id
-        self.tariff_type: str = tariff_type
+        self.tariff_type: int = tariff_type
 
     @property
     def meter_object(self) -> Optional[PikComfortMeter]:
@@ -476,17 +492,23 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
 
     @property
     def tariff_object(self) -> Optional[Tariff]:
-        key = self.tariff_type
         meter = self.meter_object
+        if meter is None:
+            return None
+
         for tariff in meter.tariffs:
-            if tariff.type == key:
+            if tariff.type == self.tariff_type:
                 return tariff
         return None
 
     @property
     @final
     def icon(self) -> str:
-        rt = self.meter_object.resource_type
+        meter = self.meter_object
+        if meter is None:
+            return "mdi:counter"
+
+        rt = meter.resource_type
         if rt == MeterResourceType.COLD_WATER:
             return "mdi:water-outline"
         elif rt == MeterResourceType.HOT_WATER:
@@ -499,20 +521,28 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
 
     @property
     @final
-    def native_unit_of_measurement(self) -> str:
-        compatible_unit = unitsMap[self.meter_object.unit_name]
-        if compatible_unit is None:
-            return self.meter_object.unit_name
-        return compatible_unit["unit"]
+    def native_unit_of_measurement(self) -> Optional[str]:
+        meter = self.meter_object
+        if meter is None:
+            return None
+
+        details = _unit_details(meter.unit_name)
+        return details["unit"] if details is not None else meter.unit_name
 
     @property
     @final
     def name(self) -> str:
-        rt = self.meter_object.resource_type
-        base_name = f"{rt.name.lower()} #{self.meter_object.factory_number}" if self.meter_object.factory_number is not None else rt.name.lower()
+        meter = self.meter_object
+        if meter is None:
+            return f"Meter {self.meter_id}"
+
+        rt = meter.resource_type
+        base_name = f"{rt.name.lower()} #{meter.factory_number}" if meter.factory_number is not None else rt.name.lower()
         if rt == MeterResourceType.ELECTRICITY:
-            tt = self.tariff_object.tariff_type
-            return f'{base_name} ({tt.name.lower().replace(" ", "")})'
+            tariff = self.tariff_object
+            if tariff is not None:
+                tt = tariff.tariff_type
+                return f'{base_name} ({tt.name.lower().replace(" ", "")})'
         return base_name
 
     @property
@@ -523,38 +553,45 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
     @property
     @final
     def available(self) -> bool:
-        return self.coordinator.last_update_success and bool(
-            self.tariff_object and self.tariff_object.value
+        return (
+            self.coordinator.last_update_success
+            and self.meter_object is not None
+            and self.tariff_object is not None
         )
 
     @property
     @final
-    def native_value(self) -> float:
-        value = self.tariff_object.value
-        if value is None:
-            return STATE_UNAVAILABLE
+    def native_value(self) -> Optional[float]:
+        meter = self.meter_object
+        tariff = self.tariff_object
+        if meter is None or tariff is None or tariff.value is None:
+            return None
 
-        compatible_unit = unitsMap[self.meter_object.unit_name]
-        if compatible_unit is None:
-            return value
+        details = _unit_details(meter.unit_name)
+        if details is None:
+            return tariff.value
 
-        return value * compatible_unit["scale"]
+        return tariff.value * details["scale"]
 
     @property
     @final
-    def device_class(self) -> SensorDeviceClass:
+    def device_class(self) -> Optional[SensorDeviceClass]:
+        meter = self.meter_object
+        if meter is None:
+            return None
+
         types = {
             MeterResourceType.COLD_WATER: SensorDeviceClass.WATER,
             MeterResourceType.HOT_WATER: SensorDeviceClass.WATER,
             MeterResourceType.ELECTRICITY: SensorDeviceClass.ENERGY,
             MeterResourceType.HEATING: SensorDeviceClass.ENERGY,
         }
-        return types.get(self.meter_object.resource_type)
+        return types.get(meter.resource_type)
 
     @property
     @final
     def state_class(self):
-        return SensorStateClass.TOTAL
+        return SensorStateClass.TOTAL_INCREASING
 
     @property
     @final
@@ -567,7 +604,7 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
         return {
             "type": tariff.type,
             "value": tariff.value,
-            "user_value": tariff.value,
+            "user_value": tariff.user_value,
             "user_value_created": tariff.user_value_created,
             "user_value_updated": tariff.user_value_updated
         }
