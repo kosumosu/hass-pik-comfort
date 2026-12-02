@@ -28,7 +28,6 @@ from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
-    DEFAULT_BASE_URL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MIN_SCAN_INTERVAL,
@@ -92,6 +91,17 @@ def _normalize_base_url(value: Any) -> Optional[str]:
         raise ValueError("base_url_invalid")
 
     return base_url.rstrip("/")
+
+
+def _is_custom_base_url(base_url: Optional[str]) -> bool:
+    """Return True when an address differs from the effective default.
+
+    The default is ``PikComfortAPI.BASE_PIK_URL`` rather than the built-in
+    production constant: a development environment can point the default at
+    another backend, and the production URL then becomes a custom address that
+    must be stored.
+    """
+    return bool(base_url) and base_url != PikComfortAPI.BASE_PIK_URL
 
 
 def _suggested_base_url(
@@ -264,7 +274,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
         }
         # The default backend is implicit, just like the default scan
         # interval. Only a custom address is pinned to the entry.
-        if self._base_url and self._base_url != DEFAULT_BASE_URL:
+        if _is_custom_base_url(self._base_url):
             data[CONF_BASE_URL] = self._base_url
 
         return self.async_create_entry(
@@ -478,7 +488,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
         """Store the connection data and reload only when something changed."""
         data = dict(entry.data)
         data[CONF_TOKEN] = token
-        if self._base_url and self._base_url != DEFAULT_BASE_URL:
+        if _is_custom_base_url(self._base_url):
             data[CONF_BASE_URL] = self._base_url
         else:
             data.pop(CONF_BASE_URL, None)

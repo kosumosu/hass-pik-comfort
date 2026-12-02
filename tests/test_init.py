@@ -207,8 +207,8 @@ async def test_entries_can_use_different_backends(
     assert second_cloud.requests
 
 
-async def test_migrate_v6_pins_custom_base_url(hass, monkeypatch):
-    """A non-default effective backend is stored on the entry."""
+async def test_migrate_v6_leaves_effective_default_implicit(hass, monkeypatch):
+    """The backend used by default is not pinned during migration."""
     from custom_components.pik_comfort.api import PikComfortAPI
     from pytest_homeassistant.common import MockConfigEntry
 
@@ -228,9 +228,33 @@ async def test_migrate_v6_pins_custom_base_url(hass, monkeypatch):
     assert await async_migrate_entry(hass, entry)
 
     assert entry.version == 8
-    assert entry.data[CONF_BASE_URL] == "http://fake.local:8765"
+    assert CONF_BASE_URL not in entry.data
     assert CONF_DEVICE_NAME not in entry.data
     assert entry.options[CONF_DEVICE_NAME] == "existing-device"
+
+
+async def test_migrate_v6_keeps_custom_base_url(hass, monkeypatch):
+    """A pinned address that differs from the effective default is kept."""
+    from custom_components.pik_comfort.api import PikComfortAPI
+    from pytest_homeassistant.common import MockConfigEntry
+
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://effective.default:8765")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=6,
+        data={
+            CONF_PHONE_NUMBER: "79990000000",
+            CONF_TOKEN: "test-migration-token",
+            CONF_DEVICE_NAME: "existing-device",
+            CONF_BASE_URL: "http://custom.example:8765/",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry)
+
+    assert entry.data[CONF_BASE_URL] == "http://custom.example:8765"
 
 
 async def test_migrate_v6_scopes_registry_ids(hass):

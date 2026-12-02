@@ -15,10 +15,12 @@ from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.config_flow import (
     CONF_REQUEST_NEW_TOKEN,
     CONF_TOKEN_TTL,
+    PikComfortConfigFlow,
 )
 from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
+    DEFAULT_BASE_URL,
     DOMAIN,
 )
 
@@ -216,7 +218,9 @@ async def test_reconfigure_reports_invalid_password(
 
 
 @pytest.mark.fake_cloud
-async def test_reconfigure_keeps_base_url(hass, pik_cloud, mock_config_entry):
+async def test_reconfigure_keeps_base_url(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+):
     """Reconfigure keeps the pinned backend address when it is unchanged."""
     base_url = str(pik_cloud.client.make_url("")).rstrip("/")
     mock_config_entry.add_to_hass(hass)
@@ -226,6 +230,8 @@ async def test_reconfigure_keeps_base_url(hass, pik_cloud, mock_config_entry):
     )
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
+    # The fake cloud is a custom backend relative to the effective default.
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://default.invalid")
 
     result = await _start_reconfigure(hass, mock_config_entry)
     markers = {
@@ -249,13 +255,15 @@ async def test_reconfigure_keeps_base_url(hass, pik_cloud, mock_config_entry):
 
 @pytest.mark.fake_cloud
 async def test_reconfigure_stores_custom_base_url(
-    hass, pik_cloud, mock_config_entry
+    hass, pik_cloud, mock_config_entry, monkeypatch
 ):
     """A new backend address is validated and pinned to the entry."""
     base_url = str(pik_cloud.client.make_url("")).rstrip("/")
 
     await _setup_entry(hass, mock_config_entry)
     assert CONF_BASE_URL not in mock_config_entry.data
+    # The fake cloud is a custom backend relative to the effective default.
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://default.invalid")
 
     result = await _start_reconfigure(hass, mock_config_entry)
     result = await hass.config_entries.flow.async_configure(
@@ -271,6 +279,26 @@ async def test_reconfigure_stores_custom_base_url(
     assert mock_config_entry.state is ConfigEntryState.LOADED
     # The trailing slash is normalized away.
     assert mock_config_entry.data[CONF_BASE_URL] == base_url
+
+
+def test_reconfigure_stores_builtin_url_when_default_overridden(
+    mock_config_entry, monkeypatch
+):
+    """The built-in URL is custom when the environment changes the default."""
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://default.invalid")
+    flow = PikComfortConfigFlow()
+    flow._base_url = DEFAULT_BASE_URL
+    captured = {}
+
+    def _finish(entry, **kwargs):
+        captured.update(kwargs)
+        return {"type": FlowResultType.ABORT}
+
+    monkeypatch.setattr(flow, "async_update_reload_and_abort", _finish)
+
+    flow._async_reconfigure_finish(mock_config_entry, "new-token")
+
+    assert captured["data"][CONF_BASE_URL] == DEFAULT_BASE_URL
 
 
 @pytest.mark.fake_cloud
@@ -374,12 +402,14 @@ async def test_reconfigure_rejects_invalid_base_url(
 
 @pytest.mark.fake_cloud
 async def test_reconfigure_password_uses_new_base_url(
-    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry, monkeypatch
 ):
     """The password is exchanged against the newly entered backend address."""
     base_url = str(pik_cloud.client.make_url("")).rstrip("/")
 
     await _setup_entry(hass, mock_config_entry)
+    # The fake cloud is a custom backend relative to the effective default.
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://default.invalid")
 
     result = await _start_reconfigure(hass, mock_config_entry)
     result = await hass.config_entries.flow.async_configure(

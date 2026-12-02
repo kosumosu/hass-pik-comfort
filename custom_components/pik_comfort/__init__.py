@@ -51,7 +51,6 @@ from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
-    DEFAULT_BASE_URL,
     DEFAULT_MAX_RESULTS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -201,11 +200,12 @@ async def async_migrate_entry(
         )
 
     if config_entry.version < 7:
-        # Pin the effective backend address only when it is not the default.
+        # Pin the effective backend address only when it is not the default
+        # the integration would use without a pinned address.
         effective_base_url = (
             data.get(CONF_BASE_URL) or PikComfortAPI.BASE_PIK_URL
         ).rstrip("/")
-        if effective_base_url != DEFAULT_BASE_URL:
+        if effective_base_url != PikComfortAPI.BASE_PIK_URL:
             data[CONF_BASE_URL] = effective_base_url
 
         _migrate_registry_ids(hass, config_entry, data[CONF_PHONE_NUMBER])

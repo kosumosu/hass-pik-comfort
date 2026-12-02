@@ -15,11 +15,15 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
 from custom_components.pik_comfort.api import PikComfortAPI
-from custom_components.pik_comfort.config_flow import CONF_TOKEN_TTL
+from custom_components.pik_comfort.config_flow import (
+    CONF_TOKEN_TTL,
+    _is_custom_base_url,
+)
 from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
+    DEFAULT_BASE_URL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MIN_SCAN_INTERVAL,
@@ -100,10 +104,12 @@ async def test_full_config_flow_with_password(
 
 @pytest.mark.fake_cloud
 async def test_custom_base_url_is_stored(
-    hass, pik_cloud, pik_credentials: Credentials
+    hass, pik_cloud, pik_credentials: Credentials, monkeypatch
 ):
     """An explicitly entered backend address is pinned to the entry."""
     base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+    # Make the fake cloud a custom address relative to the effective default.
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://default.invalid")
 
     result = await _start_user_flow(hass)
     result = await hass.config_entries.flow.async_configure(
@@ -128,6 +134,18 @@ async def test_user_form_leaves_base_url_empty(hass, pik_cloud):
         marker.schema: marker for marker in result["data_schema"].schema
     }
     assert markers[CONF_BASE_URL].description["suggested_value"] == ""
+
+
+def test_custom_base_url_is_relative_to_effective_default(monkeypatch):
+    """The built-in address is custom when the environment changes the default."""
+    monkeypatch.setattr(
+        PikComfortAPI, "BASE_PIK_URL", "http://effective.default:8765"
+    )
+
+    assert not _is_custom_base_url(None)
+    assert not _is_custom_base_url("")
+    assert not _is_custom_base_url("http://effective.default:8765")
+    assert _is_custom_base_url(DEFAULT_BASE_URL)
 
 
 async def test_base_url_field_explains_default(hass, pik_cloud):
