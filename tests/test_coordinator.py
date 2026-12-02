@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 import pytest
@@ -35,6 +36,13 @@ def _entity_states(hass, entry) -> list[str]:
         for entity in entities
         if (state := hass.states.get(entity.entity_id)) is not None
     ]
+
+
+def _dashboard_requests(pik_cloud) -> int:
+    return sum(
+        request["path"] == "/api/v20/aggregate/dashboard/"
+        for request in pik_cloud.requests
+    )
 
 
 async def test_coordinator_uses_scan_interval_option(
@@ -102,3 +110,123 @@ async def test_periodic_update_recovers_after_temporary_error(
     assert coordinator.last_update_success
     states = _entity_states(hass, mock_config_entry)
     assert "unavailable" not in states
+
+
+async def test_concurrent_updates_share_one_request(
+    hass, pik_cloud, mock_config_entry
+):
+    """Simultaneous manual updates join one fetch and one reconciliation."""
+    await _setup_entry(hass, mock_config_entry)
+
+    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
+    registry = er.async_get(hass)
+    entities_before = len(
+        er.async_entries_for_config_entry(registry, mock_config_entry.entry_id)
+    )
+    requests_before = _dashboard_requests(pik_cloud)
+
+    await asyncio.gather(*(coordinator.async_update() for _ in range(5)))
+
+    assert _dashboard_requests(pik_cloud) - requests_before == 1
+    entities_after = len(
+        er.async_entries_for_config_entry(registry, mock_config_entry.entry_id)
+    )
+    assert entities_after == entities_before
+
+
+async def test_update_waits_for_running_update(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+):
+    """A non-forced update waits for the running one without fetching again."""
+    await _setup_entry(hass, mock_config_entry)
+
+    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
+    api_object = hass.data[DOMAIN][mock_config_entry.entry_id]
+    original_update = api_object.async_update_info
+    calls = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_update():
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        return await original_update()
+
+    monkeypatch.setattr(api_object, "async_update_info", slow_update)
+
+    first = asyncio.create_task(coordinator.async_update())
+    await started.wait()
+
+    second = asyncio.create_task(coordinator.async_update())
+    await asyncio.sleep(0)
+    assert not second.done()
+
+    release.set()
+    await asyncio.gather(first, second)
+
+    assert calls == 1
+
+
+async def test_force_update_runs_another_pass(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+):
+    """A forced update waits for the running one and then fetches again."""
+    await _setup_entry(hass, mock_config_entry)
+
+    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
+    api_object = hass.data[DOMAIN][mock_config_entry.entry_id]
+    original_update = api_object.async_update_info
+    calls = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_update():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+        return await original_update()
+
+    monkeypatch.setattr(api_object, "async_update_info", slow_update)
+
+    first = asyncio.create_task(coordinator.async_update())
+    await started.wait()
+
+    forced = asyncio.create_task(coordinator.async_update(force=True))
+    await asyncio.sleep(0)
+
+    release.set()
+    await asyncio.gather(first, forced)
+
+    assert calls == 2
+
+
+async def test_unload_cancels_running_update(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+):
+    """Unloading an entry does not wait for a stuck update or reconcile."""
+    await _setup_entry(hass, mock_config_entry)
+
+    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
+    api_object = hass.data[DOMAIN][mock_config_entry.entry_id]
+    started = asyncio.Event()
+    never = asyncio.Event()
+
+    async def blocked_update():
+        started.set()
+        await never.wait()
+
+    monkeypatch.setattr(api_object, "async_update_info", blocked_update)
+
+    update_task = asyncio.create_task(coordinator.async_update())
+    await started.wait()
+
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    with pytest.raises(asyncio.CancelledError):
+        await update_task
+
+    assert mock_config_entry.state is ConfigEntryState.NOT_LOADED

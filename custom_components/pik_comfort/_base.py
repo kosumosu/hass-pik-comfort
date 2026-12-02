@@ -117,7 +117,7 @@ class BasePikComfortEntity(Entity, ABC):
         )
 
     async def async_update(self) -> None:
-        await self.coordinator.async_refresh()
+        await self.coordinator.async_update()
 
 
 async def async_handle_data_update(
@@ -138,7 +138,15 @@ async def async_handle_data_update(
         tasks[key] = hass.async_create_task(value())
 
     if tasks:
-        await asyncio.wait(tasks.values(), return_when=asyncio.ALL_COMPLETED)
+        try:
+            await asyncio.wait(tasks.values(), return_when=asyncio.ALL_COMPLETED)
+        except asyncio.CancelledError:
+            # The config entry is unloading: stop the platform updates as well,
+            # otherwise they can add or remove entities after teardown started.
+            for task in tasks.values():
+                task.cancel()
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
+            raise
 
         for domain, task in tasks.items():
             exc = task.exception()
@@ -186,17 +194,21 @@ async def async_setup_entry_for_platforms(
     _LOGGER.debug(log_prefix + "Планирование распределения загрузки платформ")
 
     coordinator: PikComfortCoordinator = hass.data[DATA_COORDINATOR][config_entry_id]
+    coordinator.async_set_reconcile_callback(
+        lambda: async_handle_data_update(hass, config_entry_id)
+    )
 
     @callback
-    def _async_handle_coordinator_update() -> None:
-        config_entry.async_create_task(
-            hass,
-            async_handle_data_update(hass, config_entry_id),
-            f"pik_comfort entities update {config_entry_id}",
-        )
+    def _async_keep_coordinator_scheduling() -> None:
+        """Keep the coordinator interval alive.
+
+        Entities are not CoordinatorEntity instances. Their states are written
+        by ``async_handle_data_update``, which the coordinator runs itself as
+        part of a single-flight update, so this listener has no work to do.
+        """
 
     config_entry.async_on_unload(
-        coordinator.async_add_listener(_async_handle_coordinator_update)
+        coordinator.async_add_listener(_async_keep_coordinator_scheduling)
     )
 
     # Perform initial update with retrieved data

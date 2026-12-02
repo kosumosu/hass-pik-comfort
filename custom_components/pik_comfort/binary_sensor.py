@@ -104,7 +104,15 @@ async def async_process_update(
         async_add_entities(new_entities, False)
 
     if remove_tasks:
-        await asyncio.wait(remove_tasks, return_when=asyncio.ALL_COMPLETED)
+        try:
+            await asyncio.wait(remove_tasks, return_when=asyncio.ALL_COMPLETED)
+        except asyncio.CancelledError:
+            # Reconcile was cancelled during config entry teardown; do not let
+            # entity removal continue in the background.
+            for task in remove_tasks:
+                task.cancel()
+            await asyncio.gather(*remove_tasks, return_exceptions=True)
+            raise
 
 
 async def async_setup_entry(
@@ -354,7 +362,9 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
         else:
             event_data[ATTR_COMMENT] = "Indications submitted successfully"
             event_data[ATTR_SUCCESS] = True
-            self.async_schedule_update_ha_state(force_refresh=True)
+            # The server data changed, so a running update is not enough: wait
+            # for it and request one more pass before reporting success.
+            await self.coordinator.async_update(force=True)
 
         finally:
             self._fire_callback_event(

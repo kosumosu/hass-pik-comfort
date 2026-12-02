@@ -528,6 +528,13 @@ async def async_unload_entry(
     log_prefix = f"[{mask_username(config_entry.data[CONF_PHONE_NUMBER])}] "
     entry_id = config_entry.entry_id
 
+    # Stop scheduled and in-flight updates before platforms are unloaded so a
+    # reconciliation cannot run against half-removed entities or popped data.
+    coordinator = hass.data[DATA_COORDINATOR].get(entry_id)
+    if coordinator is not None:
+        await coordinator.async_shutdown()
+        await coordinator.async_cancel_update()
+
     tasks = [
         hass.config_entries.async_forward_entry_unload(config_entry, domain)
         for domain in SUPPORTED_PLATFORMS
