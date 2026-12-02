@@ -28,7 +28,7 @@
             "password_input": {
                 "data": {
                     "password": "Password",
-                    "token_ttl": "Token lifetime, seconds (empty = 1 year)"
+                    "ttl": "Token lifetime, seconds (empty = 1 year)"
                 },
                 "description": "Enter password for your account that you use to log in on new.pik-comfort.ru. It will be exchanged for authorization token. Password itself will not be stored.",
                 "title": "Getting auth token using password"
@@ -37,7 +37,7 @@
                 "data": {
                     "password": "Password",
                     "token": "Auth token",
-                    "token_ttl": "Token lifetime, seconds (empty = 1 year)"
+                    "ttl": "Token lifetime, seconds (empty = 1 year)"
                 },
                 "description": "The authentication token for {phone_number} is no longer valid.\n\nEnter the account password to get a new token, or paste a token you already have. Fill in exactly one of the two fields. The password is never stored.",
                 "title": "Re-authenticate"
@@ -54,7 +54,7 @@
             "reconfigure_password": {
                 "data": {
                     "password": "Password",
-                    "token_ttl": "Token lifetime, seconds (empty = 1 year)"
+                    "ttl": "Token lifetime, seconds (empty = 1 year)"
                 },
                 "description": "Enter the account password for {phone_number}. It will be exchanged for a new authentication token and will not be stored.",
                 "title": "Getting a new auth token"

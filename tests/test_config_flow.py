@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
+from pathlib import Path
 
 import probatio
 import pytest
@@ -24,6 +26,13 @@ from custom_components.pik_comfort.const import (
 )
 
 from .conftest import Credentials
+
+TRANSLATIONS = (
+    Path(__file__).parent.parent
+    / "custom_components"
+    / "pik_comfort"
+    / "translations"
+)
 
 
 def _require(value: str | None, name: str) -> str:
@@ -170,6 +179,21 @@ async def test_password_form_is_json_serializable(
     assert result["step_id"] == "password_input"
     fields = {field["name"]: field for field in _serialize_form(result)}
     assert fields[CONF_TOKEN_TTL]["type"] == "string"
+
+
+def test_ttl_form_field_is_not_masked_by_frontend() -> None:
+    """The frontend masks fields whose name contains password/secret/token."""
+    masked_parts = ("password", "secret", "token")
+    assert not any(part in CONF_TOKEN_TTL for part in masked_parts)
+
+
+def test_ttl_field_translations_match_form_field() -> None:
+    """Every form that asks for a token lifetime has a label for the field."""
+    steps = ("password_input", "reconfigure_password", "reauth_confirm")
+    for name in ("ru.json", "en.json"):
+        data = json.loads((TRANSLATIONS / name).read_text(encoding="utf-8"))
+        for step in steps:
+            assert CONF_TOKEN_TTL in data["config"]["step"][step]["data"]
 
 
 async def test_config_flow_sends_explicit_token_ttl(

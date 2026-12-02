@@ -37,7 +37,10 @@ from custom_components.pik_comfort.const import (
 _LOGGER = logging.getLogger(__name__)
 
 CONF_REQUEST_NEW_TOKEN: Final = "request_new_token"
-CONF_TOKEN_TTL: Final = "token_ttl"
+# The frontend masks every form field whose name contains "password", "secret"
+# or "token" (ha-form-string.ts), so the lifetime field must not use those
+# words in its name. See test_ttl_form_field_is_not_masked_by_frontend.
+CONF_TOKEN_TTL: Final = "ttl"
 
 
 def _parse_token_ttl(value: Any) -> Optional[int]:
