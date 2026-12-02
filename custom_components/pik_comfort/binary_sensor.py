@@ -326,7 +326,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
         notification_content: bool = call_data.get(ATTR_NOTIFICATION, False)
 
         if notification_content:
-            persistent_notification.create(
+            persistent_notification.async_create(
                 hass,
                 message,
                 title + " - №" + meter_number,

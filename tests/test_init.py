@@ -434,7 +434,7 @@ async def test_search_ticket_classifiers_uses_loaded_entry(
     await hass.services.async_call(
         DOMAIN,
         "search_ticket_classifiers",
-        {"query": "test"},
+        {"query": "test", "notification": True},
         blocking=True,
     )
     await hass.async_block_till_done()
@@ -444,6 +444,10 @@ async def test_search_ticket_classifiers_uses_loaded_entry(
     assert event_data["config_entry_id"] == mock_config_entry.entry_id
     assert event_data["count"] == 1
     assert event_data["results"] == {"classifier-0001": "Test classifier"}
+    assert (
+        f"{DOMAIN}_search_ticket_classifiers"
+        in hass.data["persistent_notification"]
+    )
 
 
 @pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])

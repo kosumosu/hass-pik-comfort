@@ -413,7 +413,7 @@ async def async_service_search_ticket_classifiers(
 
     notification_content = service_call.data.get(ATTR_NOTIFICATION)
     if notification_content:
-        persistent_notification.create(
+        persistent_notification.async_create(
             hass,
             message,
             f"Результаты поиска классификаторов",
