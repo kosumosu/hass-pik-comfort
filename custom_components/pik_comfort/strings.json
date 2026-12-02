@@ -1,0 +1,137 @@
+{
+    "config": {
+        "error": {
+            "server_error_throttled": "Server temporarily throttled requests",
+            "server_error_sms_timeout": "Requested new SMS code too early",
+            "authentication_error": "Authentication error! This might be due to bad credentials or server connectivity issues.",
+            "password_invalid": "Provided password is invalid! Please, check your input, and try again.",
+            "auth_token_invalid": "Authentication token expired.",
+            "api_error": "API error: {error_message}",
+            "server_error": "Server error ({error_code}): {error_message}",
+            "request_error": "Request error: {error_message}",
+            "unknown_error": "Unknown error: {error_message}",
+            "token_ttl_invalid": "Token lifetime must be a positive number of seconds.",
+            "base_url_invalid": "Enter an http:// or https:// address with a host name, without credentials, query or fragment.",
+            "password_or_token_required": "Enter either a password or an authentication token, not both and not neither."
+        },
+        "step": {
+            "user": {
+                "data": {
+                    "phone_number": "Phone number",
+                    "device_name": "Device name",
+                    "base_url": "Server address",
+                    "token": "Auth token"
+                },
+                "description": "Enter your credentials for the PIK Comfort app.\n\nAuth token is optional. Unless it is provided, you will be required to enter password token at the next step.",
+                "data_description": {
+                    "base_url": "Default: {default_base_url}"
+                },
+                "title": "Authorization"
+            },
+            "password_input": {
+                "data": {
+                    "password": "Password",
+                    "ttl": "Token lifetime, seconds"
+                },
+                "description": "Enter password for your account that you use to log in on new.pik-comfort.ru. It will be exchanged for authorization token. Password itself will not be stored.",
+                "data_description": {
+                    "ttl": "Default: 1 year"
+                },
+                "title": "Getting auth token using password"
+            },
+            "reauth_confirm": {
+                "data": {
+                    "password": "Password",
+                    "token": "Auth token",
+                    "ttl": "Token lifetime, seconds"
+                },
+                "description": "The authentication token for {phone_number} is no longer valid.\n\nEnter the account password to get a new token, or paste a token you already have. Fill in exactly one of the two fields. The password is never stored.",
+                "data_description": {
+                    "ttl": "Default: 1 year"
+                },
+                "title": "Re-authenticate"
+            },
+            "reconfigure": {
+                "data": {
+                    "token": "Auth token",
+                    "base_url": "Server address",
+                    "request_new_token": "Request a new authentication token"
+                },
+                "description": "The current token is filled in below. Replace it with another token, or request a new one with your account password. Only the address shape is checked, and you are responsible for what it points at. The password is never stored.",
+                "data_description": {
+                    "base_url": "Default: {default_base_url}"
+                },
+                "title": "Connection settings"
+            },
+            "reconfigure_password": {
+                "data": {
+                    "password": "Password",
+                    "ttl": "Token lifetime, seconds"
+                },
+                "description": "Enter the account password for {phone_number}. It will be exchanged for a new authentication token and will not be stored.",
+                "data_description": {
+                    "ttl": "Default: 1 year"
+                },
+                "title": "Getting a new auth token"
+            }
+        },
+        "abort": {
+            "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]",
+            "already_configured": "[%key:common::config_flow::abort::already_configured_account%]"
+        }
+    },
+    "options": {
+        "error": {
+            "device_name_invalid": "Device name must be at least 3 characters long.",
+            "scan_interval_too_low": "Minimum interval – {min_scan_interval} seconds"
+        },
+        "step": {
+            "init": {
+                "data": {
+                    "device_name": "Device name",
+                    "scan_interval": "Data update interval"
+                },
+                "description": "The device name is only used in the technical details of support tickets. It does not affect authorization or data updates.",
+                "data_description": {
+                    "scan_interval": "Default: 24 hours"
+                }
+            }
+        }
+    },
+    "entity": {
+        "sensor": {
+            "last_payment": {
+                "state": {
+                    "accepted": "Accepted",
+                    "declined": "Declined",
+                    "processing": "Processing",
+                    "unknown": "Unknown"
+                }
+            },
+            "last_receipt": {
+                "state": {
+                    "0.0": "Paid"
+                }
+            },
+            "ticket": {
+                "state": {
+                    "received": "Received",
+                    "processing": "Processing",
+                    "completed": "Completed",
+                    "denied": "Denied",
+                    "closed": "Closed",
+                    "unknown": "Unknown"
+                }
+            }
+        },
+        "binary_sensor": {
+            "meter": {
+                "state": {
+                    "off": "Readings not submitted",
+                    "on": "Readings submitted"
+                }
+            }
+        }
+    },
+    "title": "PIK Comfort"
+}

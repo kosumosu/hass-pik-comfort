@@ -97,5 +97,40 @@
             }
         }
     },
+    "entity": {
+        "sensor": {
+            "last_payment": {
+                "state": {
+                    "accepted": "Принят",
+                    "declined": "Отклонён",
+                    "processing": "В обработке",
+                    "unknown": "Неизвестно"
+                }
+            },
+            "last_receipt": {
+                "state": {
+                    "0.0": "Оплачен"
+                }
+            },
+            "ticket": {
+                "state": {
+                    "received": "В обработке",
+                    "processing": "В работе",
+                    "completed": "Выполнена",
+                    "denied": "Отклонена",
+                    "closed": "Закрыта",
+                    "unknown": "Неизвестно"
+                }
+            }
+        },
+        "binary_sensor": {
+            "meter": {
+                "state": {
+                    "off": "Показания не переданы",
+                    "on": "Показания переданы"
+                }
+            }
+        }
+    },
     "title": "PIK Comfort"
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import translation
 
 from .fake_cloud import FakePikCloud
 
@@ -131,3 +132,80 @@ async def test_entities_survive_missing_source_data(
     )
     assert meter.is_on is None
     assert meter.extra_state_attributes == {}
+
+
+async def test_entity_states_are_translated(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """States resolve through translation_key instead of a fake device_class."""
+    await _setup_entry(hass, mock_config_entry)
+
+    registry = er.async_get(hass)
+    entries = {
+        item.unique_id: item
+        for item in er.async_entries_for_config_entry(
+            registry, mock_config_entry.entry_id
+        )
+    }
+
+    expected = {
+        f"{FakePikCloud.PHONE}__last_payment__account__account-0001": (
+            "last_payment",
+            None,
+        ),
+        f"{FakePikCloud.PHONE}__last_receipt__account__account-0001": (
+            "last_receipt",
+            "monetary",
+        ),
+        f"{FakePikCloud.PHONE}__ticket__ticket__ticket-0001": ("ticket", None),
+        f"{FakePikCloud.PHONE}__meter__meter__meter-0001": ("meter", None),
+    }
+
+    for unique_id, (translation_key, device_class) in expected.items():
+        entry = entries[unique_id]
+        assert entry.translation_key == translation_key
+        assert entry.original_device_class == device_class
+
+    # A fake device class must not leak into the state attributes either.
+    payment_state = hass.states.get(
+        entries[
+            f"{FakePikCloud.PHONE}__last_payment__account__account-0001"
+        ].entity_id
+    )
+    meter_state = hass.states.get(
+        entries[f"{FakePikCloud.PHONE}__meter__meter__meter-0001"].entity_id
+    )
+    assert "device_class" not in payment_state.attributes
+    assert "device_class" not in meter_state.attributes
+
+    english = await translation.async_get_translations(
+        hass, "en", "entity", {"pik_comfort"}
+    )
+    russian = await translation.async_get_translations(
+        hass, "ru", "entity", {"pik_comfort"}
+    )
+
+    assert (
+        english["component.pik_comfort.entity.sensor.last_payment.state.accepted"]
+        == "Accepted"
+    )
+    assert (
+        english["component.pik_comfort.entity.binary_sensor.meter.state.on"]
+        == "Readings submitted"
+    )
+    assert (
+        russian["component.pik_comfort.entity.sensor.last_payment.state.accepted"]
+        == "Принят"
+    )
+    assert (
+        russian["component.pik_comfort.entity.binary_sensor.meter.state.off"]
+        == "Показания не переданы"
+    )
+
+    # The lookup order in Home Assistant reaches the translation_key block.
+    assert (
+        translation.async_translate_state(
+            hass, "accepted", "sensor", "pik_comfort", "last_payment", None
+        )
+        == "Accepted"
+    )

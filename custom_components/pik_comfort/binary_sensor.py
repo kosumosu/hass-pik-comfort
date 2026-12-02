@@ -5,7 +5,7 @@ from typing import Any, Dict, Final, Mapping, Optional, Union, final
 import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.components.binary_sensor import BinarySensorEntity
-from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_ENTITY_ID
+from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 
@@ -133,6 +133,8 @@ async def async_setup_entry(
 
 
 class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
+    _attr_translation_key = "meter"
+
     def __init__(
         self,
         config_entry: PikComfortConfigEntry,
@@ -204,18 +206,12 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
 
     @property
     @final
-    def device_class(self) -> str:
-        return "pik_comfort_meter"
-
-    @property
-    @final
     def extra_state_attributes(self) -> Mapping[str, Any]:
         meter_object = self.meter_object
         if meter_object is None:
             return {}
 
         attributes = {
-            ATTR_DEVICE_CLASS: "pik_comfort_meter",
             "has_user_readings": meter_object.has_user_readings,
             "factory_number": meter_object.factory_number,
             "resource_type_id": meter_object.resource_type_id,

@@ -98,5 +98,40 @@
             }
         }
     },
+    "entity": {
+        "sensor": {
+            "last_payment": {
+                "state": {
+                    "accepted": "Accepted",
+                    "declined": "Declined",
+                    "processing": "Processing",
+                    "unknown": "Unknown"
+                }
+            },
+            "last_receipt": {
+                "state": {
+                    "0.0": "Paid"
+                }
+            },
+            "ticket": {
+                "state": {
+                    "received": "Received",
+                    "processing": "Processing",
+                    "completed": "Completed",
+                    "denied": "Denied",
+                    "closed": "Closed",
+                    "unknown": "Unknown"
+                }
+            }
+        },
+        "binary_sensor": {
+            "meter": {
+                "state": {
+                    "off": "Readings not submitted",
+                    "on": "Readings submitted"
+                }
+            }
+        }
+    },
     "title": "PIK Comfort"
 }

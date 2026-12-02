@@ -170,6 +170,8 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
+    _attr_translation_key = "last_payment"
+
     @property
     def icon(self) -> str:
         account_object = self.account_object
@@ -225,10 +227,6 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
         return last_payment.status.name.lower()
 
     @property
-    def device_class(self) -> str:
-        return "pik_comfort_last_payment"
-
-    @property
     def extra_state_attributes(self) -> Mapping[str, Any]:
         account_object = self.account_object
         last_payment = (
@@ -256,6 +254,8 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
 
 
 class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
+    _attr_translation_key = "ticket"
+
     def __init__(
             self,
             config_entry: PikComfortConfigEntry,
@@ -291,10 +291,6 @@ class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
     @property
     def available(self) -> bool:
         return self.coordinator.last_update_success and bool(self._ticket_object)
-
-    @property
-    def device_class(self) -> str:
-        return "pik_comfort_ticket"
 
     @property
     def icon(self) -> str:
@@ -366,6 +362,8 @@ class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
 
 
 class PikComfortLastReceiptSensor(SensorEntity, BasePikComfortEntity):
+    _attr_translation_key = "last_receipt"
+
     @property
     def icon(self) -> str:
         account_object = self.account_object
