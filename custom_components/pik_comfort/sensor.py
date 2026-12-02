@@ -219,7 +219,7 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
         return "pik_comfort_last_payment"
 
     @property
-    def device_state_attributes(self) -> Optional[Mapping[str, Any]]:
+    def extra_state_attributes(self) -> Optional[Mapping[str, Any]]:
         last_payment = self.account_object.last_payment
 
         if last_payment is None:

@@ -268,3 +268,21 @@ async def test_coordinator_refresh_updates_the_last_payment(
     await hass.async_block_till_done()
 
     assert hass.states.get(payment_entity_id).state == "declined"
+
+
+async def test_last_payment_exposes_details_as_attributes(
+    hass, pik_cloud: FakePikCloud, mock_config_entry
+) -> None:
+    """The last payment entity publishes the payment details as attributes."""
+    await _setup_entry(hass, mock_config_entry)
+    payment_entity_id = _entity_id(
+        hass, mock_config_entry, LAST_PAYMENT_UNIQUE_ID
+    )
+
+    attributes = hass.states.get(payment_entity_id).attributes
+
+    assert attributes["amount"] == 500.0
+    assert attributes["status_id"] == 2
+    assert attributes["check_url"] == "https://example.invalid/check/0001"
+    assert attributes["account_number"] == "000000001"
+    assert attributes["account_type"] == "account"
