@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Mapping, Optional, Type, TypeVar, final
 from homeassistant.components.sensor import SensorStateClass, SensorEntity, SensorDeviceClass
 from homeassistant.const import ATTR_ATTRIBUTION
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_platform
 
 from custom_components.pik_comfort._base import (
     BasePikComfortEntity,
@@ -28,7 +29,9 @@ _TBasePikComfortEntity = TypeVar("_TBasePikComfortEntity", bound=BasePikComfortE
 
 
 async def async_process_update(
-        hass: HomeAssistant, config_entry: PikComfortConfigEntry, async_add_entities
+        hass: HomeAssistant,
+        config_entry: PikComfortConfigEntry,
+        platform: entity_platform.EntityPlatform,
 ) -> None:
     api_object: PikComfortAPI = config_entry.runtime_data.api_object
 
@@ -141,7 +144,11 @@ async def async_process_update(
         remove_tasks.append(hass.async_create_task(entity.async_remove()))
 
     if new_entities:
-        async_add_entities(new_entities, False)
+        # Await the real platform coroutine so reconciliation cannot finish
+        # while newly discovered entities are still being added. Home
+        # Assistant handles per-entity addition failures internally; its
+        # public API does not return a per-entity result.
+        await platform.async_add_entities(new_entities, False)
 
     if remove_tasks:
         try:
@@ -168,8 +175,12 @@ async def async_process_update(
 async def async_setup_entry(
         hass: HomeAssistant, config_entry: PikComfortConfigEntry, async_add_entities
 ) -> bool:
+    # Capture the platform while Home Assistant's setup context provides it;
+    # later reconciliation runs outside that context.
+    platform = entity_platform.async_get_current_platform()
+
     async def _async_process_update() -> None:
-        return await async_process_update(hass, config_entry, async_add_entities)
+        return await async_process_update(hass, config_entry, platform)
 
     await async_setup_entry_for_platforms(hass, config_entry, _async_process_update)
 

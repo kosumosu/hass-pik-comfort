@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from datetime import timedelta
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_platform import EntityPlatform
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
 
@@ -189,6 +191,76 @@ async def test_entity_removal_failure_marks_update_failed(
 
     assert removal_calls == 1
     assert not coordinator.last_update_success
+
+
+@pytest.mark.parametrize(
+    ("entity_class", "payload_key", "number_field", "new_number"),
+    [
+        pytest.param(
+            PikComfortTicketSensor, "tickets", "number", "T-2", id="sensor-ticket"
+        ),
+        pytest.param(
+            PikComfortMeterSensor,
+            "meters",
+            "factory_number",
+            "00000002",
+            id="binary-sensor-meter",
+        ),
+    ],
+)
+async def test_reconciliation_awaits_entity_addition(
+    hass,
+    pik_cloud,
+    mock_config_entry,
+    monkeypatch,
+    entity_class,
+    payload_key,
+    number_field,
+    new_number,
+):
+    """Reconciliation must not finish while a new entity is still being added."""
+    await _setup_entry(hass, mock_config_entry)
+
+    runtime = mock_config_entry.runtime_data
+    coordinator = runtime.coordinator
+    entities = runtime.entities
+    count_before = len(entities[entity_class])
+
+    new_item = copy.deepcopy(pik_cloud.account_data[payload_key][0])
+    new_item["_uid"] = f"{payload_key}-new"
+    new_item[number_field] = new_number
+    pik_cloud.account_data[payload_key].append(new_item)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original_add = EntityPlatform.async_add_entities
+
+    async def blocking_add(
+        self, new_entities, update_before_add=False, **kwargs
+    ) -> None:
+        started.set()
+        await release.wait()
+        await original_add(self, new_entities, update_before_add, **kwargs)
+
+    monkeypatch.setattr(EntityPlatform, "async_add_entities", blocking_add)
+
+    update_task = asyncio.create_task(coordinator.async_update(force=True))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    # Give the old callback-based path enough loop turns to finish. The fixed
+    # path stays suspended in the blocked add call, so it cannot complete.
+    for _ in range(100):
+        await asyncio.sleep(0)
+        if update_task.done():
+            break
+    finished_while_blocked = update_task.done()
+
+    release.set()
+    await update_task
+    await hass.async_block_till_done()
+
+    assert not finished_while_blocked
+    assert len(entities[entity_class]) == count_before + 1
 
 
 async def test_concurrent_updates_share_one_request(
