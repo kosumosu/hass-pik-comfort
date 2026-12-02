@@ -108,6 +108,33 @@ async def test_periodic_update_recovers_after_temporary_error(
     assert "unavailable" not in states
 
 
+async def test_failed_refresh_skips_reconciliation(hass, pik_cloud, mock_config_entry):
+    """A fetch failure must not reconcile entities from stale data."""
+    await _setup_entry(hass, mock_config_entry)
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    original_reconcile = coordinator._reconcile
+    assert original_reconcile is not None
+    reconcile_calls = 0
+
+    async def counting_reconcile() -> None:
+        nonlocal reconcile_calls
+        reconcile_calls += 1
+        await original_reconcile()
+
+    coordinator.async_set_reconcile_callback(counting_reconcile)
+
+    assert "unavailable" not in _entity_states(hass, mock_config_entry)
+
+    pik_cloud.dashboard_error = {"code": "server_error", "message": "boom"}
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert reconcile_calls == 0
+    assert not coordinator.last_update_success
+    assert set(_entity_states(hass, mock_config_entry)) == {"unavailable"}
+
+
 async def test_concurrent_updates_share_one_request(
     hass, pik_cloud, mock_config_entry
 ):

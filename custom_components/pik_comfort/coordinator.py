@@ -126,6 +126,13 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
     async def _async_update_operation(self) -> None:
         try:
             await self._async_do_refresh()
+            if not self.last_update_success:
+                # The refresh handled a fetch failure itself. The models still
+                # hold stale data, so reconciling would rebuild entities from
+                # it and hide the original error. Only surface the failure.
+                self._async_write_entity_states()
+                return
+
             if self._reconcile is not None:
                 await self._reconcile()
 
