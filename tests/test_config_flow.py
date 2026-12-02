@@ -227,6 +227,24 @@ def test_ttl_field_translations_match_form_field() -> None:
             assert CONF_TOKEN_TTL in data["config"]["step"][step]["data"]
 
 
+def test_default_hints_name_the_default() -> None:
+    """Every field with a default explains it as a default, not as empty input."""
+    expected = {
+        ("config", "user"): (CONF_BASE_URL,),
+        ("config", "password_input"): (CONF_TOKEN_TTL,),
+        ("config", "reauth_confirm"): (CONF_TOKEN_TTL,),
+        ("config", "reconfigure"): (CONF_BASE_URL,),
+        ("config", "reconfigure_password"): (CONF_TOKEN_TTL,),
+        ("options", "init"): (CONF_SCAN_INTERVAL,),
+    }
+    for name, prefix in (("ru.json", "По умолчанию:"), ("en.json", "Default:")):
+        data = json.loads((TRANSLATIONS / name).read_text(encoding="utf-8"))
+        for (section, step), fields in expected.items():
+            hints = data[section]["step"][step]["data_description"]
+            for field in fields:
+                assert hints[field].startswith(prefix)
+
+
 async def test_config_flow_sends_explicit_token_ttl(
     hass, pik_cloud, pik_credentials: Credentials
 ):

@@ -31,18 +31,24 @@
             "password_input": {
                 "data": {
                     "password": "Password",
-                    "ttl": "Token lifetime, seconds (empty = 1 year)"
+                    "ttl": "Token lifetime, seconds"
                 },
                 "description": "Enter password for your account that you use to log in on new.pik-comfort.ru. It will be exchanged for authorization token. Password itself will not be stored.",
+                "data_description": {
+                    "ttl": "Default: 1 year"
+                },
                 "title": "Getting auth token using password"
             },
             "reauth_confirm": {
                 "data": {
                     "password": "Password",
                     "token": "Auth token",
-                    "ttl": "Token lifetime, seconds (empty = 1 year)"
+                    "ttl": "Token lifetime, seconds"
                 },
                 "description": "The authentication token for {phone_number} is no longer valid.\n\nEnter the account password to get a new token, or paste a token you already have. Fill in exactly one of the two fields. The password is never stored.",
+                "data_description": {
+                    "ttl": "Default: 1 year"
+                },
                 "title": "Re-authenticate"
             },
             "reconfigure": {
@@ -60,9 +66,12 @@
             "reconfigure_password": {
                 "data": {
                     "password": "Password",
-                    "ttl": "Token lifetime, seconds (empty = 1 year)"
+                    "ttl": "Token lifetime, seconds"
                 },
                 "description": "Enter the account password for {phone_number}. It will be exchanged for a new authentication token and will not be stored.",
+                "data_description": {
+                    "ttl": "Default: 1 year"
+                },
                 "title": "Getting a new auth token"
             }
         },
@@ -82,7 +91,10 @@
                     "device_name": "Device name",
                     "scan_interval": "Data update interval"
                 },
-                "description": "The device name is only used in the technical details of support tickets. It does not affect authorization or data updates."
+                "description": "The device name is only used in the technical details of support tickets. It does not affect authorization or data updates.",
+                "data_description": {
+                    "scan_interval": "Default: 24 hours"
+                }
             }
         }
     },
