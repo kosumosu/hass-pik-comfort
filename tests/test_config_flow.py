@@ -13,10 +13,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
 from custom_components.pik_comfort.api import PikComfortAPI
-from custom_components.pik_comfort.config_flow import (
-    CONF_REQUEST_NEW_TOKEN,
-    CONF_TOKEN_TTL,
-)
+from custom_components.pik_comfort.config_flow import CONF_TOKEN_TTL
 from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
@@ -86,10 +83,10 @@ async def test_full_config_flow_with_password(
     assert result["data"][CONF_PHONE_NUMBER] == pik_credentials.phone
     assert result["data"][CONF_TOKEN]
     assert CONF_PASSWORD not in result["data"]
-    assert result["data"][CONF_DEVICE_NAME] == "pytest-device"
+    assert CONF_DEVICE_NAME not in result["data"]
+    assert result["options"] == {CONF_DEVICE_NAME: "pytest-device"}
     assert CONF_SCAN_INTERVAL not in result["data"]
     assert CONF_BASE_URL not in result["data"]
-    assert result["options"] == {}
     assert result["result"].unique_id == pik_credentials.phone
 
 
@@ -394,10 +391,10 @@ async def test_config_flow_with_invalid_token(
     assert "base" in result["errors"]
 
 
-async def test_options_flow_updates_entry(
-    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+async def test_options_flow_form_has_no_credentials(
+    hass, pik_cloud, mock_config_entry
 ):
-    """The options flow saves a new interval, device name and token."""
+    """The options form only contains user-facing settings."""
     mock_config_entry.add_to_hass(hass)
     await hass.async_block_till_done()
 
@@ -407,18 +404,37 @@ async def test_options_flow_updates_entry(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
 
+    fields = {field["name"] for field in _serialize_form(result)}
+    assert fields == {CONF_DEVICE_NAME, CONF_SCAN_INTERVAL}
+
+
+async def test_options_flow_updates_entry(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """The options flow saves a new interval and device name."""
+    mock_config_entry.add_to_hass(hass)
+    await hass.async_block_till_done()
+    original_data = dict(mock_config_entry.data)
+
+    result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {
-            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
             CONF_DEVICE_NAME: "pytest-device-renamed",
             "scan_interval": {"hours": 0, "minutes": 2, "seconds": 0},
         },
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert mock_config_entry.data[CONF_DEVICE_NAME] == "pytest-device-renamed"
-    assert mock_config_entry.options[CONF_SCAN_INTERVAL] == 120
+    assert mock_config_entry.options == {
+        CONF_DEVICE_NAME: "pytest-device-renamed",
+        CONF_SCAN_INTERVAL: 120,
+    }
+    # Connection data is untouched.
+    assert mock_config_entry.data == original_data
     assert CONF_PHONE_NUMBER not in mock_config_entry.options
 
 
@@ -436,7 +452,6 @@ async def test_options_flow_reloads_loaded_entry(
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {
-            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
             CONF_DEVICE_NAME: "pytest-device-renamed",
             "scan_interval": {"minutes": 2},
         },
@@ -446,17 +461,16 @@ async def test_options_flow_reloads_loaded_entry(
     await hass.async_block_till_done()
 
     assert mock_config_entry.state is ConfigEntryState.LOADED
-    assert mock_config_entry.data[CONF_DEVICE_NAME] == "pytest-device-renamed"
     assert mock_config_entry.options[CONF_SCAN_INTERVAL] == 120
     final_config = hass.data[DATA_FINAL_CONFIG][mock_config_entry.entry_id]
     assert final_config[CONF_SCAN_INTERVAL] == 120
     assert final_config[CONF_DEVICE_NAME] == "pytest-device-renamed"
 
 
-async def test_options_flow_reloads_on_data_only_change(
+async def test_options_flow_does_not_store_default_interval(
     hass, pik_cloud, mock_config_entry
 ):
-    """Renaming the device reloads the entry even when options do not change."""
+    """A default interval is implicit and must not be stored."""
     mock_config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
@@ -467,7 +481,6 @@ async def test_options_flow_reloads_on_data_only_change(
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {
-            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
             CONF_DEVICE_NAME: "pytest-device-renamed",
             "scan_interval": {"hours": 24},
         },
@@ -476,9 +489,9 @@ async def test_options_flow_reloads_on_data_only_change(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
 
-    assert mock_config_entry.data[CONF_DEVICE_NAME] == "pytest-device-renamed"
-    # A default interval must not be stored at all.
-    assert mock_config_entry.options == {}
+    assert mock_config_entry.options == {
+        CONF_DEVICE_NAME: "pytest-device-renamed"
+    }
     assert mock_config_entry.state is ConfigEntryState.LOADED
     final_config = hass.data[DATA_FINAL_CONFIG][mock_config_entry.entry_id]
     assert final_config[CONF_DEVICE_NAME] == "pytest-device-renamed"
@@ -498,7 +511,6 @@ async def test_options_flow_rejects_too_low_interval(
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {
-            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
             CONF_DEVICE_NAME: "pytest-device",
             "scan_interval": {"seconds": MIN_SCAN_INTERVAL - 1},
         },
@@ -509,11 +521,10 @@ async def test_options_flow_rejects_too_low_interval(
     assert result["errors"]["scan_interval"] == "scan_interval_too_low"
 
 
-async def test_options_flow_can_request_new_token(
+async def test_options_flow_rejects_short_device_name(
     hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
 ):
-    """Requesting a new token routes through the password step."""
-    password = _require(pik_credentials.password, "PIK_COMFORT_PASSWORD")
+    """The device name must stay at least three characters long."""
     mock_config_entry.add_to_hass(hass)
     await hass.async_block_till_done()
 
@@ -523,53 +534,11 @@ async def test_options_flow_can_request_new_token(
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {
-            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
-            CONF_DEVICE_NAME: "pytest-device",
-            "scan_interval": {"minutes": 5},
-            CONF_REQUEST_NEW_TOKEN: True,
-        },
-    )
-
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "password_input"
-
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {CONF_PASSWORD: password},
-    )
-
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert mock_config_entry.data[CONF_TOKEN]
-
-    # OptionsFlowWithReload reloads the entry once the flow finishes.
-    await hass.async_block_till_done()
-    assert mock_config_entry.state is ConfigEntryState.LOADED
-
-
-async def test_options_flow_reports_invalid_token(
-    hass,
-    pik_cloud,
-    pik_credentials: Credentials,
-    mock_config_entry,
-    allow_negative_auth: None,
-):
-    """An invalid token is reported when saving options."""
-    mock_config_entry.add_to_hass(hass)
-    await hass.async_block_till_done()
-
-    result = await hass.config_entries.options.async_init(
-        mock_config_entry.entry_id
-    )
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {
-            CONF_TOKEN: "invalid-" + secrets.token_hex(8),
-            CONF_DEVICE_NAME: "pytest-device",
+            CONF_DEVICE_NAME: "ab",
             "scan_interval": {"minutes": 5},
         },
     )
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
-    assert result["errors"]
-    assert "base" in result["errors"]
+    assert result["errors"] == {CONF_DEVICE_NAME: "device_name_invalid"}

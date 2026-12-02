@@ -168,19 +168,21 @@ def entry_data(
     return {
         CONF_PHONE_NUMBER: pik_credentials.phone,
         CONF_TOKEN: pik_token,
-        CONF_DEVICE_NAME: pik_credentials.device_name,
     }
 
 
 @pytest.fixture
-def mock_config_entry(entry_data: dict[str, Any]) -> MockConfigEntry:
+def mock_config_entry(
+    entry_data: dict[str, Any], pik_credentials: Credentials
+) -> MockConfigEntry:
     """Return a config entry with valid data."""
     return MockConfigEntry(
         domain=DOMAIN,
         title="PIK Comfort test",
-        version=7,
+        version=8,
         unique_id=entry_data[CONF_PHONE_NUMBER],
         data=entry_data,
+        options={CONF_DEVICE_NAME: pik_credentials.device_name},
     )
 
 

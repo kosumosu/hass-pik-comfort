@@ -231,7 +231,7 @@ class _WithOTPInput(FlowHandler, ABC):
 class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
     """Configuration flow for the `pik_comfort` integration"""
 
-    VERSION: ClassVar[int] = 7
+    VERSION: ClassVar[int] = 8
 
     def __init__(self) -> None:
         super().__init__()
@@ -246,7 +246,6 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         data = {
             CONF_PHONE_NUMBER: phone_number,
             CONF_TOKEN: auth_token,
-            CONF_DEVICE_NAME: self._device_name,
         }
         # The default backend is implicit, just like the default scan
         # interval. Only a custom address is pinned to the entry.
@@ -256,6 +255,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         return self.async_create_entry(
             title=_format_phone_number(phone_number),
             data=data,
+            options={CONF_DEVICE_NAME: self._device_name},
         )
 
     async def async_step_user(
@@ -338,18 +338,44 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Change the cosmetic device name sent with support tickets."""
+        """Replace connection data: the token, or a new token from a password."""
         entry = self._get_reconfigure_entry()
+        self._phone_number = entry.data[CONF_PHONE_NUMBER]
+        self._device_name = entry.options.get(
+            CONF_DEVICE_NAME
+        ) or get_random_device_name()
+        self._base_url = entry.data.get(CONF_BASE_URL)
         errors = {}
+        error_code = None
+        error_message = None
 
         if user_input is not None:
-            device_name = (user_input.get(CONF_DEVICE_NAME) or "").strip()
-            if len(device_name) < 3:
-                errors[CONF_DEVICE_NAME] = "device_name_invalid"
+            if user_input.get(CONF_REQUEST_NEW_TOKEN):
+                return await self.async_step_reconfigure_password()
+
+            auth_token = (user_input.get(CONF_TOKEN) or "").strip()
+            if not auth_token:
+                auth_token = entry.data[CONF_TOKEN]
+
+            try:
+                new_token = await self._async_reauth_token(
+                    password=None,
+                    auth_token=auth_token,
+                )
+            except BaseException as error:
+                intl_error_string, error_message, error_code = _handle_exception(
+                    self._phone_number, error
+                )
+                if is_auth_error(error):
+                    errors[CONF_TOKEN] = "auth_token_invalid"
+                else:
+                    errors[CONF_BASE] = intl_error_string
             else:
+                if new_token == entry.data[CONF_TOKEN]:
+                    return self.async_abort(reason="reconfigure_successful")
                 return self.async_update_reload_and_abort(
                     entry,
-                    data_updates={CONF_DEVICE_NAME: device_name},
+                    data_updates={CONF_TOKEN: new_token},
                 )
 
         return self.async_show_form(
@@ -357,21 +383,83 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(
-                        CONF_DEVICE_NAME,
-                        default=(user_input or {}).get(CONF_DEVICE_NAME)
-                        or entry.data.get(CONF_DEVICE_NAME),
+                        CONF_TOKEN,
+                        default=(user_input or {}).get(CONF_TOKEN)
+                        or entry.data[CONF_TOKEN],
+                    ): cv.string,
+                    vol.Optional(CONF_REQUEST_NEW_TOKEN, default=False): cv.boolean,
+                }
+            ),
+            errors=errors,
+            description_placeholders={
+                "error_code": error_code or "<?>",
+                "error_message": error_message or "<?>",
+            },
+        )
+
+    async def async_step_reconfigure_password(
+        self, user_input: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Get a fresh token from a password without storing the password."""
+        entry = self._get_reconfigure_entry()
+        errors = {}
+        error_code = None
+        error_message = None
+
+        if user_input is not None:
+            try:
+                ttl = _parse_token_ttl(user_input.get(CONF_TOKEN_TTL))
+            except ValueError:
+                errors[CONF_TOKEN_TTL] = "token_ttl_invalid"
+            else:
+                try:
+                    new_token = await self._async_reauth_token(
+                        password=user_input[CONF_PASSWORD],
+                        auth_token=None,
+                        ttl=ttl,
+                    )
+                except BaseException as error:
+                    intl_error_string, error_message, error_code = _handle_exception(
+                        self._phone_number, error
+                    )
+                    if intl_error_string == "server_error" and error_code == "invalid":
+                        errors[CONF_PASSWORD] = "password_invalid"
+                    else:
+                        errors[CONF_BASE] = intl_error_string
+                else:
+                    return self.async_update_reload_and_abort(
+                        entry,
+                        data_updates={CONF_TOKEN: new_token},
+                    )
+
+        return self.async_show_form(
+            step_id="reconfigure_password",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_PASSWORD): cv.string,
+                    vol.Optional(
+                        CONF_TOKEN_TTL,
+                        default=(user_input or {}).get(CONF_TOKEN_TTL, ""),
                     ): cv.string,
                 }
             ),
             errors=errors,
+            description_placeholders={
+                "phone_number": _format_phone_number(self._phone_number),
+                "error_code": error_code or "<?>",
+                "error_message": error_message or "<?>",
+            },
         )
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> Dict[str, Any]:
         """Start re-authorization after the cloud rejected the stored token."""
+        entry = self._get_reauth_entry()
         self._phone_number = entry_data[CONF_PHONE_NUMBER]
-        self._device_name = entry_data[CONF_DEVICE_NAME]
+        self._device_name = entry.options.get(
+            CONF_DEVICE_NAME
+        ) or get_random_device_name()
         self._base_url = entry_data.get(CONF_BASE_URL)
         return await self.async_step_reauth_confirm()
 
@@ -473,40 +561,16 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         return PikComfortOptionsFlow(config_entry)
 
 
-class PikComfortOptionsFlow(OptionsFlowWithReload, _WithOTPInput):
-    def __init__(self, config_entry: ConfigEntry) -> None:
-        super().__init__()
+class PikComfortOptionsFlow(OptionsFlowWithReload):
+    """User-facing settings that do not affect the connection."""
 
-        self._device_name: str = config_entry.data[CONF_DEVICE_NAME]
-        self._phone_number: str = config_entry.data[CONF_PHONE_NUMBER]
-        self._auth_token: str = config_entry.data[CONF_TOKEN]
-        self._base_url: Optional[str] = config_entry.data.get(CONF_BASE_URL)
+    def __init__(self, config_entry: ConfigEntry) -> None:
+        self._device_name: str = config_entry.options.get(
+            CONF_DEVICE_NAME
+        ) or get_random_device_name()
         self._scan_interval: int = config_entry.options.get(
             CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
         )
-
-    def _create_entry(self) -> Dict[str, Any]:
-        entry = self.config_entry
-        options = (
-            {}
-            if self._scan_interval == DEFAULT_SCAN_INTERVAL
-            else {CONF_SCAN_INTERVAL: self._scan_interval}
-        )
-
-        data = dict(entry.data)
-        data[CONF_DEVICE_NAME] = self._device_name
-        data[CONF_TOKEN] = self._auth_token
-        data_changed = data != entry.data
-        self.hass.config_entries.async_update_entry(entry, data=data)
-
-        result = self.async_create_entry(title="", data=options)
-
-        # OptionsFlowWithReload only reloads when the options change. The token
-        # and device name live in entry data, so reload explicitly for them.
-        if data_changed and options == entry.options:
-            self.hass.config_entries.async_schedule_reload(entry.entry_id)
-
-        return result
 
     async def async_step_init(
         self, user_input: Optional[Dict[str, Any]] = None
@@ -515,34 +579,26 @@ class PikComfortOptionsFlow(OptionsFlowWithReload, _WithOTPInput):
         description_placeholders = {}
 
         if user_input:
-            auth_token = user_input[CONF_TOKEN]
-
-            self._scan_interval = int(
+            scan_interval = int(
                 user_input[CONF_SCAN_INTERVAL].total_seconds()
             )
-            self._device_name = user_input[CONF_DEVICE_NAME]
-            self._auth_token = (
-                None if user_input.get(CONF_REQUEST_NEW_TOKEN) else auth_token
-            )
+            device_name = (user_input.get(CONF_DEVICE_NAME) or "").strip()
 
-            if self._scan_interval < MIN_SCAN_INTERVAL:
+            if scan_interval < MIN_SCAN_INTERVAL:
                 errors[CONF_SCAN_INTERVAL] = "scan_interval_too_low"
                 description_placeholders["min_scan_interval"] = MIN_SCAN_INTERVAL
-
+            elif len(device_name) < 3:
+                errors[CONF_DEVICE_NAME] = "device_name_invalid"
             else:
+                options = {CONF_DEVICE_NAME: device_name}
+                # The default interval is implicit and must not be stored.
+                if scan_interval != DEFAULT_SCAN_INTERVAL:
+                    options[CONF_SCAN_INTERVAL] = scan_interval
+                return self.async_create_entry(title="", data=options)
 
-                try:
-                    return await self._async_test_authentication()
-                except BaseException as error:
-                    (
-                        errors[CONF_BASE],
-                        description_placeholders["error_message"],
-                        description_placeholders["error_code"],
-                    ) = _handle_exception(self._phone_number, error)
-
-            self._auth_token = auth_token
-        else:
-            auth_token = self._auth_token
+            self._scan_interval = scan_interval
+            if device_name:
+                self._device_name = device_name
 
         scan_interval = self._scan_interval
         hours = scan_interval // 3600
@@ -553,10 +609,9 @@ class PikComfortOptionsFlow(OptionsFlowWithReload, _WithOTPInput):
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_TOKEN, default=auth_token): cv.string,
-                    vol.Required(CONF_DEVICE_NAME, default=self._device_name): vol.All(
-                        cv.string, vol.Length(min=3)
-                    ),
+                    vol.Required(
+                        CONF_DEVICE_NAME, default=self._device_name
+                    ): cv.string,
                     vol.Optional(
                         CONF_SCAN_INTERVAL,
                         default={
@@ -565,7 +620,6 @@ class PikComfortOptionsFlow(OptionsFlowWithReload, _WithOTPInput):
                             "seconds": seconds,
                         },
                     ): cv.positive_time_period_dict,
-                    vol.Optional(CONF_REQUEST_NEW_TOKEN, default=False): cv.boolean,
                 }
             ),
             errors=errors,

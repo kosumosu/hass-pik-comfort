@@ -10,7 +10,11 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
 from custom_components.pik_comfort.config_flow import CONF_TOKEN_TTL
-from custom_components.pik_comfort.const import CONF_PHONE_NUMBER, DOMAIN
+from custom_components.pik_comfort.const import (
+    CONF_DEVICE_NAME,
+    CONF_PHONE_NUMBER,
+    DOMAIN,
+)
 
 from .conftest import Credentials
 from .fake_cloud import FakePikCloud
@@ -212,7 +216,11 @@ async def test_reauth_keeps_entry_identity(
     assert result["reason"] == "reauth_successful"
 
     assert mock_config_entry.data[CONF_PHONE_NUMBER] == original_data[CONF_PHONE_NUMBER]
-    assert mock_config_entry.data["device_name"] == original_data["device_name"]
+    assert CONF_DEVICE_NAME not in mock_config_entry.data
+    assert (
+        mock_config_entry.options[CONF_DEVICE_NAME]
+        == original_options[CONF_DEVICE_NAME]
+    )
     assert mock_config_entry.options == original_options
     assert mock_config_entry.unique_id == original_unique_id
     assert mock_config_entry.title == "PIK Comfort test"

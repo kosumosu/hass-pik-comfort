@@ -228,6 +228,15 @@ async def async_migrate_entry(
 
         _migrate_registry_ids(hass, config_entry, data[CONF_PHONE_NUMBER])
 
+    if config_entry.version < 8:
+        # The device name is a user-facing setting, not connection data.
+        device_name = (
+            data.pop(CONF_DEVICE_NAME, None)
+            or options.get(CONF_DEVICE_NAME)
+            or get_random_device_name()
+        )
+        options[CONF_DEVICE_NAME] = device_name
+
     unique_id = config_entry.unique_id or data[CONF_PHONE_NUMBER]
     hass.config_entries.async_update_entry(
         config_entry,
@@ -436,7 +445,9 @@ async def async_setup_entry(
     log_prefix = f"[{mask_username(username)}] "
     hass_data = hass.data
     phone_number, auth_token = data[CONF_PHONE_NUMBER], data[CONF_TOKEN]
-    device_name = data[CONF_DEVICE_NAME]
+    device_name = (
+        config_entry.options.get(CONF_DEVICE_NAME) or get_random_device_name()
+    )
     base_url = data.get(CONF_BASE_URL) or PikComfortAPI.BASE_PIK_URL
     scan_interval = config_entry.options.get(
         CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
@@ -458,6 +469,7 @@ async def async_setup_entry(
     # Create placeholders
     final_config = dict(data)
     final_config[CONF_BASE_URL] = base_url
+    final_config[CONF_DEVICE_NAME] = device_name
     final_config[CONF_SCAN_INTERVAL] = scan_interval
     hass_data.setdefault(DOMAIN, {})[entry_id] = api_object
     hass_data.setdefault(DATA_COORDINATOR, {})[entry_id] = coordinator

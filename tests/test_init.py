@@ -99,13 +99,13 @@ async def test_different_phones_get_separate_devices(
     other_entry = MockConfigEntry(
         domain=DOMAIN,
         title="+7 (999) 111-22-33",
-        version=7,
+        version=8,
         unique_id=other_phone,
         data={
             CONF_PHONE_NUMBER: other_phone,
             CONF_TOKEN: pik_cloud.token_for_phone(other_phone),
-            CONF_DEVICE_NAME: "pytest-device-2",
         },
+        options={CONF_DEVICE_NAME: "pytest-device-2"},
     )
     await _setup_entry(hass, other_entry)
 
@@ -155,9 +155,10 @@ async def test_entry_uses_its_own_base_url(
 
     entry = MockConfigEntry(
         domain=DOMAIN,
-        version=7,
+        version=8,
         unique_id=data[CONF_PHONE_NUMBER],
         data=data,
+        options={CONF_DEVICE_NAME: "pytest-device"},
     )
     await _setup_entry(hass, entry)
 
@@ -183,20 +184,21 @@ async def test_entries_can_use_different_backends(
 
     first_entry = MockConfigEntry(
         domain=DOMAIN,
-        version=7,
+        version=8,
         unique_id=entry_data[CONF_PHONE_NUMBER],
         data={**entry_data, CONF_BASE_URL: first_url},
+        options={CONF_DEVICE_NAME: "pytest-device"},
     )
     second_entry = MockConfigEntry(
         domain=DOMAIN,
-        version=7,
+        version=8,
         unique_id=second_phone,
         data={
             CONF_PHONE_NUMBER: second_phone,
             CONF_TOKEN: FakePikCloud.token_for_phone(second_phone),
-            CONF_DEVICE_NAME: "pytest-device-2",
             CONF_BASE_URL: second_url,
         },
+        options={CONF_DEVICE_NAME: "pytest-device-2"},
     )
 
     await _setup_entry(hass, first_entry)
@@ -228,8 +230,10 @@ async def test_migrate_v6_pins_custom_base_url(hass, monkeypatch):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 7
+    assert entry.version == 8
     assert entry.data[CONF_BASE_URL] == "http://fake.local:8765"
+    assert CONF_DEVICE_NAME not in entry.data
+    assert entry.options[CONF_DEVICE_NAME] == "existing-device"
 
 
 async def test_migrate_v6_scopes_registry_ids(hass):
@@ -387,7 +391,7 @@ async def test_services_are_registered(hass, pik_cloud, mock_config_entry):
         assert hass.services.has_service(DOMAIN, "push_readings")
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
 async def test_migrate_entry(hass, version: int):
     """Older config entries are migrated to the current schema."""
     from pytest_homeassistant.common import MockConfigEntry
@@ -410,18 +414,19 @@ async def test_migrate_entry(hass, version: int):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 7
+    assert entry.version == 8
     assert entry.unique_id == phone_number
     assert entry.data[CONF_PHONE_NUMBER] == phone_number
     assert entry.data[CONF_TOKEN] == token
-    assert entry.data[CONF_DEVICE_NAME]
+    assert CONF_DEVICE_NAME not in entry.data
+    assert entry.options[CONF_DEVICE_NAME]
     if version >= 3:
-        assert entry.data[CONF_DEVICE_NAME] == "existing-device"
+        assert entry.options[CONF_DEVICE_NAME] == "existing-device"
     assert CONF_SCAN_INTERVAL not in entry.data
     assert CONF_BASE_URL not in entry.data
     assert CONF_USERNAME not in entry.data
     # The default interval is implicit and must not be stored.
-    assert entry.options == {}
+    assert CONF_SCAN_INTERVAL not in entry.options
 
 
 async def test_migrate_v4_custom_scan_interval_goes_to_options(hass):
@@ -442,10 +447,14 @@ async def test_migrate_v4_custom_scan_interval_goes_to_options(hass):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 7
+    assert entry.version == 8
     assert entry.unique_id == "79990000000"
     assert CONF_SCAN_INTERVAL not in entry.data
-    assert entry.options == {CONF_SCAN_INTERVAL: 120}
+    assert CONF_DEVICE_NAME not in entry.data
+    assert entry.options == {
+        CONF_DEVICE_NAME: "existing-device",
+        CONF_SCAN_INTERVAL: 120,
+    }
 
 
 async def test_migrate_v4_merges_legacy_options(hass):
@@ -472,11 +481,13 @@ async def test_migrate_v4_merges_legacy_options(hass):
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 7
+    assert entry.version == 8
     assert entry.unique_id == "79990000000"
     assert entry.data == {
         CONF_PHONE_NUMBER: "79990000000",
         CONF_TOKEN: "options-token",
-        CONF_DEVICE_NAME: "options-device",
     }
-    assert entry.options == {CONF_SCAN_INTERVAL: 300}
+    assert entry.options == {
+        CONF_DEVICE_NAME: "options-device",
+        CONF_SCAN_INTERVAL: 300,
+    }

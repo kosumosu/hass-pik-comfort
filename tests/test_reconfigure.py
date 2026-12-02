@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import secrets
+
 import probatio
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_PASSWORD, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
-from custom_components.pik_comfort.const import CONF_DEVICE_NAME, DOMAIN
+from custom_components.pik_comfort.config_flow import (
+    CONF_REQUEST_NEW_TOKEN,
+    CONF_TOKEN_TTL,
+)
+from custom_components.pik_comfort.const import CONF_BASE_URL, CONF_DEVICE_NAME, DOMAIN
+
+from .conftest import Credentials
+from .fake_cloud import FakePikCloud
 
 
 def _serialize_form(result):
@@ -31,10 +41,10 @@ async def _setup_entry(hass, entry) -> None:
     await hass.async_block_till_done()
 
 
-async def test_reconfigure_form_shows_only_device_name(
+async def test_reconfigure_form_shows_current_token(
     hass, pik_cloud, mock_config_entry
 ):
-    """Reconfigure exposes the cosmetic device name and nothing else."""
+    """Reconfigure exposes the token and the password re-auth option."""
     await _setup_entry(hass, mock_config_entry)
 
     result = await _start_reconfigure(hass, mock_config_entry)
@@ -44,49 +54,171 @@ async def test_reconfigure_form_shows_only_device_name(
     assert result["errors"] == {}
 
     fields = {field["name"]: field for field in _serialize_form(result)}
-    assert set(fields) == {CONF_DEVICE_NAME}
-    assert fields[CONF_DEVICE_NAME]["default"] == mock_config_entry.data[CONF_DEVICE_NAME]
+    assert set(fields) == {CONF_TOKEN, CONF_REQUEST_NEW_TOKEN}
+    assert fields[CONF_TOKEN]["default"] == mock_config_entry.data[CONF_TOKEN]
+    assert fields[CONF_TOKEN]["type"] == "string"
 
 
-async def test_reconfigure_updates_device_name_and_reloads(
+async def test_reconfigure_with_same_token_keeps_entry(
     hass, pik_cloud, mock_config_entry
 ):
-    """Saving a new device name updates the entry and reloads it."""
+    """Re-submitting the current token is a no-op."""
     await _setup_entry(hass, mock_config_entry)
     original_data = dict(mock_config_entry.data)
+    original_options = dict(mock_config_entry.options)
 
     result = await _start_reconfigure(hass, mock_config_entry)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {CONF_DEVICE_NAME: "renamed-device"},
+        {CONF_TOKEN: mock_config_entry.data[CONF_TOKEN]},
     )
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    assert mock_config_entry.data[CONF_DEVICE_NAME] == "renamed-device"
-    # Nothing else is touched.
-    original_data[CONF_DEVICE_NAME] = "renamed-device"
     assert mock_config_entry.data == original_data
-
-    await hass.async_block_till_done()
+    assert mock_config_entry.options == original_options
     assert mock_config_entry.state is ConfigEntryState.LOADED
 
 
-@pytest.mark.parametrize("device_name", ["ab", "   "])
-async def test_reconfigure_rejects_short_device_name(
-    hass, pik_cloud, mock_config_entry, device_name: str
+@pytest.mark.fake_cloud
+async def test_reconfigure_reports_invalid_token(
+    hass,
+    pik_cloud,
+    mock_config_entry,
+    allow_negative_auth: None,
 ):
-    """Short or blank names are reported without changing the entry."""
+    """A rejected token is reported without changing the entry."""
     await _setup_entry(hass, mock_config_entry)
-    original = mock_config_entry.data[CONF_DEVICE_NAME]
+    original_token = mock_config_entry.data[CONF_TOKEN]
 
     result = await _start_reconfigure(hass, mock_config_entry)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {CONF_DEVICE_NAME: device_name},
+        {CONF_TOKEN: "invalid-" + secrets.token_hex(8)},
     )
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
-    assert result["errors"] == {CONF_DEVICE_NAME: "device_name_invalid"}
-    assert mock_config_entry.data[CONF_DEVICE_NAME] == original
+    assert result["errors"] == {CONF_TOKEN: "auth_token_invalid"}
+    assert mock_config_entry.data[CONF_TOKEN] == original_token
+
+
+async def test_reconfigure_can_request_new_token(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """The checkbox routes to the password step instead of using the token."""
+    await _setup_entry(hass, mock_config_entry)
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_REQUEST_NEW_TOKEN: True,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_password"
+    fields = {field["name"] for field in _serialize_form(result)}
+    assert fields == {CONF_PASSWORD, CONF_TOKEN_TTL}
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: pik_credentials.password},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert mock_config_entry.data[CONF_TOKEN] == FakePikCloud.TOKEN
+    assert CONF_PASSWORD not in mock_config_entry.data
+    assert CONF_PASSWORD not in mock_config_entry.options
+    # The device name and other settings are untouched.
+    assert mock_config_entry.options[CONF_DEVICE_NAME] == pik_credentials.device_name
+
+
+async def test_reconfigure_password_with_explicit_ttl(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """Requesting a token by password can set its lifetime."""
+    await _setup_entry(hass, mock_config_entry)
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_REQUEST_NEW_TOKEN: True},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: pik_credentials.password, CONF_TOKEN_TTL: 7200},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert pik_cloud.token_auth_requests[-1]["ttl"] == "7200"
+
+
+async def test_reconfigure_password_uses_default_ttl(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """An empty lifetime keeps the year-long default."""
+    await _setup_entry(hass, mock_config_entry)
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_REQUEST_NEW_TOKEN: True},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: pik_credentials.password, CONF_TOKEN_TTL: ""},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert pik_cloud.token_auth_requests[-1]["ttl"] == "31536000"
+
+
+async def test_reconfigure_reports_invalid_password(
+    hass, pik_cloud, mock_config_entry, allow_negative_auth: None
+):
+    """A wrong password is reported on the password field."""
+    await _setup_entry(hass, mock_config_entry)
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_REQUEST_NEW_TOKEN: True},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: "definitely-not-the-password"},
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_password"
+    assert result["errors"] == {CONF_PASSWORD: "password_invalid"}
+
+
+async def test_reconfigure_keeps_base_url(
+    hass, pik_cloud, mock_config_entry
+):
+    """Reconfigure never drops the pinned backend address."""
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        data={**mock_config_entry.data, CONF_BASE_URL: base_url},
+    )
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_TOKEN: mock_config_entry.data[CONF_TOKEN]},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert mock_config_entry.data[CONF_BASE_URL] == base_url

@@ -45,10 +45,19 @@
             },
             "reconfigure": {
                 "data": {
-                    "device_name": "Device name"
+                    "token": "Auth token",
+                    "request_new_token": "Request a new authentication token"
                 },
-                "description": "The device name is only used in the technical details of support tickets. It does not affect authorization or data updates.",
-                "title": "Device settings"
+                "description": "The current token is filled in below. Replace it with another token, or request a new one with your account password. The password is never stored.",
+                "title": "Connection settings"
+            },
+            "reconfigure_password": {
+                "data": {
+                    "password": "Password",
+                    "token_ttl": "Token lifetime, seconds (empty = 1 year)"
+                },
+                "description": "Enter the account password for {phone_number}. It will be exchanged for a new authentication token and will not be stored.",
+                "title": "Getting a new auth token"
             }
         },
         "abort": {
@@ -67,12 +76,10 @@
         "step": {
             "init": {
                 "data": {
-                    "token": "Authentication token",
                     "device_name": "Device name",
-                    "request_new_token": "Request new authentication token",
                     "scan_interval": "Data update interval"
                 },
-                "description": "The token will expire eventually. You will have to re-authorize then."
+                "description": "The device name is only used in the technical details of support tickets. It does not affect authorization or data updates."
             },
             "otp_input": {
                 "data": {
