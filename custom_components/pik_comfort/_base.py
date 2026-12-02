@@ -105,7 +105,14 @@ class BasePikComfortEntity(Entity, ABC):
         ).append(self)
 
     async def async_will_remove_from_hass(self) -> None:
-        self._config_entry.runtime_data.entities[self.__class__].remove(self)
+        runtime = getattr(self._config_entry, "runtime_data", None)
+        entities = getattr(runtime, "entities", None)
+        if entities is not None:
+            registered = entities.get(self.__class__)
+            if registered is not None and self in registered:
+                registered.remove(self)
+
+        await super().async_will_remove_from_hass()
 
     async def async_update(self) -> None:
         await self.coordinator.async_update()

@@ -11,6 +11,7 @@ from homeassistant.const import CONF_SCAN_INTERVAL, CONF_TOKEN, CONF_USERNAME
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.pik_comfort import async_migrate_entry, UUID_VALIDATOR
+from custom_components.pik_comfort.sensor import PikComfortLastPaymentSensor
 from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
@@ -399,6 +400,18 @@ async def test_unload_cleans_up(hass, pik_cloud, mock_config_entry):
     assert all(
         state in (None, "unavailable") for state in remaining_states.values()
     ), remaining_states
+
+
+async def test_entity_removal_is_idempotent(hass, pik_cloud, mock_config_entry):
+    """Removing an entity twice does not raise during teardown."""
+    await _setup_entry(hass, mock_config_entry)
+    runtime = mock_config_entry.runtime_data
+    entity = runtime.entities[PikComfortLastPaymentSensor][0]
+
+    await entity.async_will_remove_from_hass()
+    assert entity not in runtime.entities[PikComfortLastPaymentSensor]
+
+    await entity.async_will_remove_from_hass()
 
 
 def test_uuid_validator_rejects_trailing_characters() -> None:
