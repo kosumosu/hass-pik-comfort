@@ -24,7 +24,7 @@
                 },
                 "description": "Enter your credentials for the PIK Comfort app.\n\nAuth token is optional. Unless it is provided, you will be required to enter password token at the next step.",
                 "data_description": {
-                    "base_url": "Leave empty to use the default address: {default_base_url}."
+                    "base_url": "Default: {default_base_url}"
                 },
                 "title": "Authorization"
             },
@@ -53,7 +53,7 @@
                 },
                 "description": "The current token is filled in below. Replace it with another token, or request a new one with your account password. Only the address shape is checked, and you are responsible for what it points at. The password is never stored.",
                 "data_description": {
-                    "base_url": "Leave empty to use the default address: {default_base_url}."
+                    "base_url": "Default: {default_base_url}"
                 },
                 "title": "Connection settings"
             },
