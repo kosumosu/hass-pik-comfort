@@ -22,7 +22,7 @@
                     "base_url": "Server address",
                     "token": "Auth token"
                 },
-                "description": "Enter your credentials for the PIK Comfort app.\n\nAuth token is optional. Unless it is provided, you will be required to enter password token at the next step.",
+                "description": "Enter your credentials for the PIK Comfort app.\n\nAuth token is optional. Unless it is provided, you will be required to enter password token at the next step. Leave the server address empty to use the default cloud.",
                 "title": "Authorization"
             },
             "password_input": {

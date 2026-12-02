@@ -14,7 +14,6 @@ from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
-from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.config_flow import CONF_TOKEN_TTL
 from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
@@ -120,17 +119,14 @@ async def test_custom_base_url_is_stored(
     assert result["data"][CONF_BASE_URL] == base_url
 
 
-async def test_user_form_suggests_default_base_url(hass, pik_cloud):
-    """The form offers the effective default backend address."""
+async def test_user_form_leaves_base_url_empty(hass, pik_cloud):
+    """An empty field means the default backend; nothing is pre-pinned."""
     result = await _start_user_flow(hass)
 
     markers = {
         marker.schema: marker for marker in result["data_schema"].schema
     }
-    assert (
-        markers[CONF_BASE_URL].description["suggested_value"]
-        == PikComfortAPI.BASE_PIK_URL
-    )
+    assert markers[CONF_BASE_URL].description["suggested_value"] == ""
 
 
 @pytest.mark.fake_cloud

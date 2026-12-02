@@ -11,7 +11,6 @@ from homeassistant.const import CONF_PASSWORD, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
-from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.config_flow import (
     CONF_REQUEST_NEW_TOKEN,
     CONF_TOKEN_TTL,
@@ -66,10 +65,7 @@ async def test_reconfigure_form_shows_current_token(
     markers = {
         marker.schema: marker for marker in result["data_schema"].schema
     }
-    assert (
-        markers[CONF_BASE_URL].description["suggested_value"]
-        == PikComfortAPI.BASE_PIK_URL
-    )
+    assert markers[CONF_BASE_URL].description["suggested_value"] == ""
 
 
 async def test_reconfigure_with_same_token_keeps_entry(
@@ -299,6 +295,14 @@ async def test_reconfigure_resets_base_url_to_default(
     await hass.async_block_till_done()
     assert mock_config_entry.state is ConfigEntryState.LOADED
     assert CONF_BASE_URL not in mock_config_entry.data
+
+    # Reopening the form must not resurrect the default address: the field
+    # shows only a pinned custom address, and an empty field means default.
+    result = await _start_reconfigure(hass, mock_config_entry)
+    markers = {
+        marker.schema: marker for marker in result["data_schema"].schema
+    }
+    assert markers[CONF_BASE_URL].description["suggested_value"] == ""
 
 
 @pytest.mark.parametrize(

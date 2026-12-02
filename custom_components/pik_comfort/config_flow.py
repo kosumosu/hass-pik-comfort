@@ -94,6 +94,21 @@ def _normalize_base_url(value: Any) -> Optional[str]:
     return base_url.rstrip("/")
 
 
+def _suggested_base_url(
+    user_input: Optional[Mapping[str, Any]], stored_base_url: Optional[str]
+) -> str:
+    """Return the address to prefill in a form.
+
+    Empty means the default backend, so the default address is never
+    prefilled: otherwise reopening the form looks like the address is pinned.
+    Only a custom address from the entry or a value the user just typed is
+    shown.
+    """
+    if user_input is not None and CONF_BASE_URL in user_input:
+        return user_input.get(CONF_BASE_URL) or ""
+    return stored_base_url or ""
+
+
 def _format_phone_number(phone_number: str) -> str:
     return (
         f"+{phone_number[0]} ({phone_number[1:4]}) "
@@ -314,13 +329,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
         )
         schema = self.add_suggested_values_to_schema(
             schema,
-            {
-                CONF_BASE_URL: (
-                    user_input.get(CONF_BASE_URL, "")
-                    if user_input is not None
-                    else PikComfortAPI.BASE_PIK_URL
-                )
-            },
+            {CONF_BASE_URL: _suggested_base_url(user_input, None)},
         )
 
         return self.async_show_form(
@@ -396,12 +405,8 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
                     }
                 ),
                 {
-                    CONF_BASE_URL: (
-                        (user_input or {}).get(CONF_BASE_URL)
-                        if user_input is not None
-                        and CONF_BASE_URL in user_input
-                        else entry.data.get(CONF_BASE_URL)
-                        or PikComfortAPI.BASE_PIK_URL
+                    CONF_BASE_URL: _suggested_base_url(
+                        user_input, entry.data.get(CONF_BASE_URL)
                     )
                 },
             ),
