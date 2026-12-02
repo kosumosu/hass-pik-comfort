@@ -124,9 +124,41 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
             _LOGGER.exception("Unexpected error while cancelling an update")
 
     async def _async_update_operation(self) -> None:
-        await self._async_do_refresh()
-        if self._reconcile is not None:
-            await self._reconcile()
+        try:
+            await self._async_do_refresh()
+            if self._reconcile is not None:
+                await self._reconcile()
+
+        except UpdateFailed as error:
+            # The data itself may have been fetched, but rebuilding entities
+            # failed. Do not keep reporting a successful update.
+            self.async_handle_update_failure(error)
+
+        except Exception as error:  # noqa: BLE001
+            _LOGGER.exception("Unexpected error while updating PIK Comfort")
+            self.async_handle_update_failure(error)
+
+    @callback
+    def async_handle_update_failure(self, error: Exception) -> None:
+        """Report a failed update and make it visible on every entity."""
+        self.async_set_update_error(error)
+        self._async_write_entity_states()
+
+    @callback
+    def _async_write_entity_states(self) -> None:
+        """Rewrite every entity state so the failure becomes visible.
+
+        Entities are not ``CoordinatorEntity`` instances yet, so notifying
+        coordinator listeners does not rewrite their states. Without this a
+        failed reconciliation would leave the last known values on screen.
+        """
+        runtime = getattr(self.config_entry, "runtime_data", None)
+        entities = getattr(runtime, "entities", None) or {}
+
+        for entity_list in entities.values():
+            for entity in entity_list:
+                if entity.hass is not None:
+                    entity.async_write_ha_state()
 
     async def _async_do_refresh(self) -> None:
         async with self._debounced_refresh.async_lock():

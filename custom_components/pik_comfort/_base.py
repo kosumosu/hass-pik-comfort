@@ -7,6 +7,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.pik_comfort.const import (
     CONF_PHONE_NUMBER,
@@ -137,12 +138,25 @@ async def async_handle_data_update(
             await asyncio.gather(*tasks.values(), return_exceptions=True)
             raise
 
+        failed_platforms = []
         for domain, task in tasks.items():
+            if task.cancelled():
+                continue
+
             exc = task.exception()
             if exc:
+                failed_platforms.append(domain)
                 _LOGGER.error(
                     log_prefix + f"Ошибка загрузки платформы {domain}: {repr(exc)}"
                 )
+
+        if failed_platforms:
+            # The data itself may be fine, but the entities were not rebuilt.
+            # Surface the failure so the coordinator stops reporting success.
+            raise UpdateFailed(
+                "Entity update failed for platforms: "
+                + ", ".join(sorted(failed_platforms))
+            )
     else:
         _LOGGER.warning(
             log_prefix + "Загрузка платформ не запланирована. "
@@ -202,7 +216,13 @@ async def async_setup_entry_for_platforms(
     try:
         await async_handle_data_update(hass, config_entry)
 
-    except BaseException as error:
+    except asyncio.CancelledError:
+        raise
+
+    except Exception as error:
         _LOGGER.error(log_prefix + f"Первичное обновление не выполнено: {error}")
+        # The entry stays loaded so a scheduled refresh can retry, but the
+        # coordinator must not report a partial rebuild as a success.
+        runtime.coordinator.async_handle_update_failure(error)
 
     _LOGGER.debug(log_prefix + "Распределение загрузки платформ успешно")

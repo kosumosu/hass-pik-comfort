@@ -226,3 +226,58 @@ async def test_unload_cancels_running_update(
         await update_task
 
     assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_failed_entity_rebuild_marks_update_failed(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+):
+    """A platform failure is not reported as a successful data update."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    async def _fail(*args, **kwargs):
+        raise RuntimeError("reconcile failed")
+
+    monkeypatch.setattr(
+        "custom_components.pik_comfort.sensor.async_process_update", _fail
+    )
+
+    await coordinator.async_update(force=True)
+    await hass.async_block_till_done()
+
+    assert not coordinator.last_update_success
+    assert set(_entity_states(hass, mock_config_entry)) == {"unavailable"}
+
+    monkeypatch.undo()
+    await coordinator.async_update(force=True)
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert "unavailable" not in _entity_states(hass, mock_config_entry)
+
+
+async def test_initial_entity_rebuild_failure_marks_update_failed(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+):
+    """A broken initial rebuild loads the entry with a failed update status."""
+    async def _fail(*args, **kwargs):
+        raise RuntimeError("reconcile failed")
+
+    monkeypatch.setattr(
+        "custom_components.pik_comfort.sensor.async_process_update", _fail
+    )
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert not coordinator.last_update_success
+
+    monkeypatch.undo()
+    await coordinator.async_update(force=True)
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert "unavailable" not in _entity_states(hass, mock_config_entry)
