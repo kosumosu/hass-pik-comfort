@@ -235,6 +235,40 @@ async def test_migrate_v6_leaves_effective_default_implicit(hass, monkeypatch):
     assert entry.options[CONF_DEVICE_NAME] == "existing-device"
 
 
+@pytest.mark.parametrize(
+    ("default_base_url", "stored_base_url"),
+    [
+        ("http://fake.local:8765", "http://fake.local:8765"),
+        ("http://fake.local:8765", "http://fake.local:8765/"),
+        ("http://fake.local:8765/", "http://fake.local:8765/"),
+    ],
+)
+async def test_migrate_v6_drops_stored_default_base_url(
+    hass, monkeypatch, default_base_url, stored_base_url
+):
+    """A stored address equal to the effective default is removed."""
+    from custom_components.pik_comfort.api import PikComfortAPI
+    from pytest_homeassistant.common import MockConfigEntry
+
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", default_base_url)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=6,
+        data={
+            CONF_PHONE_NUMBER: "79990000000",
+            CONF_TOKEN: "test-migration-token",
+            CONF_DEVICE_NAME: "existing-device",
+            CONF_BASE_URL: stored_base_url,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry)
+
+    assert CONF_BASE_URL not in entry.data
+
+
 async def test_migrate_v6_keeps_custom_base_url(hass, monkeypatch):
     """A pinned address that differs from the effective default is kept."""
     from custom_components.pik_comfort.api import PikComfortAPI

@@ -201,11 +201,15 @@ async def async_migrate_entry(
 
     if config_entry.version < 7:
         # Pin the effective backend address only when it is not the default
-        # the integration would use without a pinned address.
+        # the integration would use without a pinned address. Compare
+        # normalized values because the API drops a trailing slash too.
+        default_base_url = PikComfortAPI.BASE_PIK_URL.rstrip("/")
         effective_base_url = (
-            data.get(CONF_BASE_URL) or PikComfortAPI.BASE_PIK_URL
+            data.get(CONF_BASE_URL) or default_base_url
         ).rstrip("/")
-        if effective_base_url != PikComfortAPI.BASE_PIK_URL:
+        if effective_base_url == default_base_url:
+            data.pop(CONF_BASE_URL, None)
+        else:
             data[CONF_BASE_URL] = effective_base_url
 
         _migrate_registry_ids(hass, config_entry, data[CONF_PHONE_NUMBER])
