@@ -1,22 +1,19 @@
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from datetime import timedelta
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_SCAN_INTERVAL
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity import Entity
-from homeassistant.helpers.event import async_track_time_interval
 
 from custom_components.pik_comfort.const import (
     CONF_PHONE_NUMBER,
+    DATA_COORDINATOR,
     DATA_FINAL_CONFIG,
     DATA_PLATFORM_ENTITY_REGISTRARS,
-    DATA_UPDATE_ROUTINES,
     DOMAIN,
     DATA_ENTITIES,
     SUPPORTED_PLATFORMS,
@@ -24,8 +21,8 @@ from custom_components.pik_comfort.const import (
 from custom_components.pik_comfort.api import (
     PikComfortAPI,
     PikComfortAccount,
-    PikComfortException,
 )
+from custom_components.pik_comfort.coordinator import PikComfortCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,9 +32,6 @@ class BasePikComfortEntity(Entity, ABC):
         self, config_entry_id: str, account_type: str, account_id: str
     ) -> None:
         self._config_entry_id = config_entry_id
-        self._collective_update_future: Optional[asyncio.Future] = None
-        self._collective_update_counter: int = 0
-        self._available: bool = True
 
         self.account_type: str = account_type
         self.account_id: str = account_id
@@ -101,8 +95,16 @@ class BasePikComfortEntity(Entity, ABC):
         return self.hass.data[DOMAIN][self._config_entry_id]
 
     @property
+    def coordinator(self) -> PikComfortCoordinator:
+        return self.hass.data[DATA_COORDINATOR][self._config_entry_id]
+
+    @property
     def should_poll(self) -> bool:
         return False
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success
 
     async def async_added_to_hass(self) -> None:
         self.hass.data[DATA_ENTITIES][self._config_entry_id].setdefault(
@@ -115,7 +117,7 @@ class BasePikComfortEntity(Entity, ABC):
         )
 
     async def async_update(self) -> None:
-        await self.hass.data[DATA_UPDATE_ROUTINES][self._config_entry_id][0]()
+        await self.coordinator.async_refresh()
 
 
 async def async_handle_data_update(
@@ -183,47 +185,19 @@ async def async_setup_entry_for_platforms(
 
     _LOGGER.debug(log_prefix + "Планирование распределения загрузки платформ")
 
-    collective_update_future: Optional[asyncio.Future] = None
-    collective_update_counter: int = 0
-    api_object: PikComfortAPI = hass.data[DOMAIN][config_entry_id]
+    coordinator: PikComfortCoordinator = hass.data[DATA_COORDINATOR][config_entry_id]
 
-    async def _async_update_delegator(*_) -> None:
-        nonlocal collective_update_future, collective_update_counter
+    @callback
+    def _async_handle_coordinator_update() -> None:
+        config_entry.async_create_task(
+            hass,
+            async_handle_data_update(hass, config_entry_id),
+            f"pik_comfort entities update {config_entry_id}",
+        )
 
-        if collective_update_future:
-            # tap into existing future to await update
-            await collective_update_future
-            return
-
-        _LOGGER.debug(log_prefix + "Выполнение запланированного обновления")
-
-        collective_update_counter += 1
-        collective_update_future = hass.loop.create_future()
-        collective_update_future = collective_update_future
-
-        # sleep for three seconds to collect simultaneous updates
-        await asyncio.sleep(3)
-
-        try:
-            await api_object.async_update_info()
-
-        except PikComfortException as update_error:
-            _LOGGER.error(
-                log_prefix + f"Запланированное обновление не выполнено: {update_error}"
-            )
-            collective_update_future.set_exception(update_error)
-            raise collective_update_future.exception()
-
-        else:
-            _LOGGER.debug(log_prefix + "Запланированное обновление выполнено")
-            collective_update_future.set_result(None)
-            collective_update_future.result()
-
-        finally:
-            collective_update_future = None
-
-        # Perform entities updates
-        await async_handle_data_update(hass, config_entry_id)
+    config_entry.async_on_unload(
+        coordinator.async_add_listener(_async_handle_coordinator_update)
+    )
 
     # Perform initial update with retrieved data
     # (assuming data is available when platforms are set up)
@@ -232,21 +206,5 @@ async def async_setup_entry_for_platforms(
 
     except BaseException as error:
         _LOGGER.error(log_prefix + f"Первичное обновление не выполнено: {error}")
-
-    user_cfg = hass.data[DATA_FINAL_CONFIG][config_entry_id]
-    update_interval = timedelta(seconds=user_cfg[CONF_SCAN_INTERVAL])
-
-    _LOGGER.debug(
-        log_prefix
-        + f"Планирование обновления (интервал: {update_interval.total_seconds()} секунд)"
-    )
-    hass.data[DATA_UPDATE_ROUTINES][config_entry_id] = (
-        _async_update_delegator,
-        async_track_time_interval(
-            hass,
-            _async_update_delegator,
-            update_interval,
-        ),
-    )
 
     _LOGGER.debug(log_prefix + "Распределение загрузки платформ успешно")

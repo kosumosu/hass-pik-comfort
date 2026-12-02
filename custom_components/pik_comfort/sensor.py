@@ -195,7 +195,11 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
     @property
     def available(self) -> bool:
         account_object = self.account_object
-        return bool(account_object and account_object.last_payment)
+        return bool(
+            self.coordinator.last_update_success
+            and account_object
+            and account_object.last_payment
+        )
 
     @property
     def native_value(self) -> str:
@@ -270,7 +274,7 @@ class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
 
     @property
     def available(self) -> bool:
-        return bool(self._ticket_object)
+        return self.coordinator.last_update_success and bool(self._ticket_object)
 
     @property
     def device_class(self) -> str:
@@ -376,7 +380,11 @@ class PikComfortLastReceiptSensor(SensorEntity, BasePikComfortEntity):
     @property
     def available(self) -> bool:
         account_object = self.account_object
-        return bool(account_object and account_object.last_receipt)
+        return bool(
+            self.coordinator.last_update_success
+            and account_object
+            and account_object.last_receipt
+        )
 
     @property
     def native_value(self) -> float | None:
@@ -510,7 +518,9 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
     @property
     @final
     def available(self) -> bool:
-        return bool(self.tariff_object and self.tariff_object.value)
+        return self.coordinator.last_update_success and bool(
+            self.tariff_object and self.tariff_object.value
+        )
 
     @property
     @final

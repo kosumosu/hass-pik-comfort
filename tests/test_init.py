@@ -14,8 +14,8 @@ from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
+    DATA_COORDINATOR,
     DATA_FINAL_CONFIG,
-    DATA_UPDATE_ROUTINES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -361,7 +361,7 @@ async def test_unload_cleans_up(hass, pik_cloud, mock_config_entry):
 
     assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
     assert entry_id not in hass.data[DOMAIN]
-    assert entry_id not in hass.data[DATA_UPDATE_ROUTINES]
+    assert entry_id not in hass.data[DATA_COORDINATOR]
     assert entry_id not in hass.data[DATA_FINAL_CONFIG]
 
     registry = er.async_get(hass)
