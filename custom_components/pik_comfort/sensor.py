@@ -23,7 +23,9 @@ from custom_components.pik_comfort.api import (
 
 )
 from custom_components.pik_comfort.const import ATTRIBUTION
+from custom_components.pik_comfort.issues import async_reconcile_unknown_unit_issues
 from custom_components.pik_comfort.runtime import PikComfortConfigEntry
+from custom_components.pik_comfort.units import unit_details
 
 _TBasePikComfortEntity = TypeVar("_TBasePikComfortEntity", bound=BasePikComfortEntity)
 
@@ -37,6 +39,7 @@ async def async_process_update(
 
     new_entities = []
     remove_tasks = []
+    unknown_unit_meters = []
 
     # Retrieve entities with their types
     entities: Dict[
@@ -117,6 +120,9 @@ async def async_process_update(
 
         # Process meters
         for meter in account.meters:
+            if unit_details(meter.unit_name) is None:
+                unknown_unit_meters.append(meter)
+
             for tariff in meter.tariffs:
                 tariff_key = (meter.id, tariff.type)
                 existing_entity = None
@@ -133,6 +139,10 @@ async def async_process_update(
                 else:
                     existing_entity.async_schedule_update_ha_state(
                         force_refresh=False)
+
+    async_reconcile_unknown_unit_issues(
+        hass, config_entry, unknown_unit_meters
+    )
 
     for entity in chain(
             old_ticket_entities,
@@ -469,34 +479,6 @@ class PikComfortLastReceiptSensor(SensorEntity, BasePikComfortEntity):
         }
 
 
-unitsMap = {
-    "кВт⋅ч": {"unit": "kWh", "scale": 1.0},
-    "кВт-ч": {"unit": "kWh", "scale": 1.0},
-    "м³": {"unit": "m³", "scale": 1.0},
-    "м3": {"unit": "m³", "scale": 1.0},
-    "Гкал": {"unit": "GJ", "scale": 4.1868},
-}
-
-_UNKNOWN_UNITS: set[str] = set()
-
-
-def _unit_details(unit_name: str) -> Optional[Mapping[str, Any]]:
-    """Return the conversion rule for a meter unit, if one is known.
-
-    Unknown units are passed through unchanged instead of breaking the state
-    update with a ``KeyError``. The warning is emitted once per unit so a
-    stray value does not flood the log on every refresh.
-    """
-    details = unitsMap.get(unit_name)
-    if details is None and unit_name not in _UNKNOWN_UNITS:
-        _UNKNOWN_UNITS.add(unit_name)
-        _LOGGER.warning(
-            "Unknown meter unit %r, values are used without conversion",
-            unit_name,
-        )
-    return details
-
-
 class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
     def __init__(
             self,
@@ -562,8 +544,8 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
         if meter is None:
             return None
 
-        details = _unit_details(meter.unit_name)
-        return details["unit"] if details is not None else meter.unit_name
+        details = unit_details(meter.unit_name)
+        return details["unit"] if details is not None else None
 
     @property
     @final
@@ -589,10 +571,12 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
     @property
     @final
     def available(self) -> bool:
+        meter = self.meter_object
         return (
             self.coordinator.last_update_success
-            and self.meter_object is not None
+            and meter is not None
             and self.tariff_object is not None
+            and unit_details(meter.unit_name) is not None
         )
 
     @property
@@ -603,9 +587,9 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
         if meter is None or tariff is None or tariff.value is None:
             return None
 
-        details = _unit_details(meter.unit_name)
+        details = unit_details(meter.unit_name)
         if details is None:
-            return tariff.value
+            return None
 
         return tariff.value * details["scale"]
 
@@ -632,9 +616,14 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
     @property
     @final
     def extra_state_attributes(self) -> Mapping[str, Any]:
+        meter = self.meter_object
         tariff = self.tariff_object
 
-        if tariff is None:
+        if (
+            meter is None
+            or tariff is None
+            or unit_details(meter.unit_name) is None
+        ):
             return {}
 
         return {

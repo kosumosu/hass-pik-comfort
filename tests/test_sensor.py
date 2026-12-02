@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers import translation
 
 from .fake_cloud import FakePikCloud
 
 from custom_components.pik_comfort.binary_sensor import PikComfortMeterSensor
+from custom_components.pik_comfort.const import DOMAIN
 from custom_components.pik_comfort.sensor import (
     PikComfortLastPaymentSensor,
     PikComfortLastReceiptSensor,
+    PikComfortMeterTariffSensor,
     PikComfortTicketSensor,
 )
 
@@ -27,12 +32,25 @@ async def _setup_entry(hass: HomeAssistant, entry) -> None:
     await hass.async_block_till_done()
 
 
-def _entity_id(hass: HomeAssistant, entry) -> str:
+def _entity_id_for_unique_id(hass: HomeAssistant, entry, unique_id: str) -> str:
     registry = er.async_get(hass)
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if item.unique_id == TARIFF_UNIQUE_ID:
+        if item.unique_id == unique_id:
             return item.entity_id
-    raise AssertionError(f"{TARIFF_UNIQUE_ID} is not registered")
+    raise AssertionError(f"{unique_id} is not registered")
+
+
+def _entity_id(hass: HomeAssistant, entry) -> str:
+    return _entity_id_for_unique_id(hass, entry, TARIFF_UNIQUE_ID)
+
+
+def _owned_issues(hass: HomeAssistant, entry) -> dict[str, object]:
+    registry = ir.async_get(hass)
+    return {
+        issue_id: issue
+        for (domain, issue_id), issue in registry.issues.items()
+        if domain == DOMAIN and issue.config_entry_id == entry.entry_id
+    }
 
 
 def _set_tariff(pik_cloud: FakePikCloud, **changes) -> None:
@@ -66,17 +84,223 @@ async def test_known_unit_is_converted(
     assert state.attributes["unit_of_measurement"] == "GJ"
 
 
-async def test_unknown_unit_is_passed_through(
+UNKNOWN_UNIT = "ГДж"
+
+
+async def test_unknown_unit_hides_readings_and_reports_issue(
     hass, pik_cloud, mock_config_entry
 ) -> None:
-    """An unfamiliar unit does not break the state update."""
-    pik_cloud.account_data["meters"][0]["unit_name"] = "ГДж"
+    """An unfamiliar unit makes the meter unreadable until it is understood."""
+    second_meter = copy.deepcopy(pik_cloud.account_data["meters"][0])
+    second_meter["_uid"] = "meter-0002"
+    second_meter["factory_number"] = "00000002"
+    second_meter["tariffs"][0]["value"] = 7.0
+    pik_cloud.account_data["meters"].append(second_meter)
+
+    await _setup_entry(hass, mock_config_entry)
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    tariff_entity_id = _entity_id(hass, mock_config_entry)
+    second_tariff_entity_id = _entity_id_for_unique_id(
+        hass,
+        mock_config_entry,
+        f"{FakePikCloud.PHONE}__meter_tariff__meter-0002__1",
+    )
+    meter_entity_id = _entity_id_for_unique_id(
+        hass,
+        mock_config_entry,
+        f"{FakePikCloud.PHONE}__meter__meter__meter-0001",
+    )
+    second_meter_entity_id = _entity_id_for_unique_id(
+        hass,
+        mock_config_entry,
+        f"{FakePikCloud.PHONE}__meter__meter__meter-0002",
+    )
+    ticket_entity_id = _entity_id_for_unique_id(
+        hass,
+        mock_config_entry,
+        f"{FakePikCloud.PHONE}__ticket__ticket__ticket-0001",
+    )
+    ticket_state = hass.states.get(ticket_entity_id)
+    assert ticket_state is not None
+    assert ticket_state.state != "unavailable"
+
+    pik_cloud.account_data["meters"][0]["unit_name"] = UNKNOWN_UNIT
     _set_tariff(pik_cloud, value=5.0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    state = hass.states.get(tariff_entity_id)
+    assert state is not None
+    assert state.state == "unavailable"
+    assert state.state != "5.0"
+    assert "unit_of_measurement" not in state.attributes
+    assert {
+        "type",
+        "value",
+        "user_value",
+        "user_value_created",
+        "user_value_updated",
+    }.isdisjoint(state.attributes)
+
+    # The entity property itself must not leak the raw reading either.
+    tariff_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortMeterTariffSensor
+        ]
+        if entity.meter_id == "meter-0001"
+    )
+    assert tariff_entity.extra_state_attributes == {}
+
+    # The binary meter sensor stays on, but omits every tariff reading.
+    meter_state = hass.states.get(meter_entity_id)
+    assert meter_state is not None
+    assert meter_state.state != "unavailable"
+    assert meter_state.attributes["factory_number"] == "00000001"
+    assert meter_state.attributes["unit_name"] == UNKNOWN_UNIT
+    assert meter_state.attributes["has_user_readings"] is True
+    assert {
+        "tariff_1_value",
+        "tariff_1_monthly_average",
+        "tariff_1_submitted_value",
+        "tariff_1_submitted_at",
+    }.isdisjoint(meter_state.attributes)
+
+    # A different meter with a known unit keeps publishing its value.
+    second_state = hass.states.get(second_tariff_entity_id)
+    assert second_state is not None
+    assert second_state.state == "7.0"
+    assert second_state.attributes["unit_of_measurement"] == "m³"
+    assert second_state.attributes["value"] == 7.0
+    assert second_state.attributes["user_value"] == 123.0
+
+    second_meter_state = hass.states.get(second_meter_entity_id)
+    assert second_meter_state is not None
+    assert second_meter_state.attributes["tariff_1_value"] == 7.0
+    assert second_meter_state.attributes["tariff_1_monthly_average"] == 4.5
+    assert second_meter_state.attributes["tariff_1_submitted_value"] == 123.0
+
+    # Unrelated entities keep working with the same snapshot.
+    other_state = hass.states.get(ticket_entity_id)
+    assert other_state is not None
+    assert other_state.state == ticket_state.state
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "unknown_meter_unit"
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert issue.is_fixable is False
+    assert issue.translation_placeholders == {
+        "meter": "00000001",
+        "unit": UNKNOWN_UNIT,
+    }
+    issue_id = issue.issue_id
+
+    english = await translation.async_get_translations(
+        hass, "en", "issues", {"pik_comfort"}
+    )
+    russian = await translation.async_get_translations(
+        hass, "ru", "issues", {"pik_comfort"}
+    )
+    title_key = "component.pik_comfort.issues.unknown_meter_unit.title"
+    description_key = (
+        "component.pik_comfort.issues.unknown_meter_unit.description"
+    )
+    assert english[title_key]
+    assert "{unit}" in english[description_key]
+    assert russian[title_key]
+    assert "{unit}" in russian[description_key]
+
+    # A second successful refresh must not add another issue.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert set(_owned_issues(hass, mock_config_entry)) == {issue_id}
+
+    # A failed fetch must not clear the issue: there is no authoritative
+    # snapshot proving that the unit became known again.
+    pik_cloud.dashboard_error = {"code": "server_error", "message": "boom"}
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert set(_owned_issues(hass, mock_config_entry)) == {issue_id}
+    pik_cloud.dashboard_error = None
+
+    # Recovery removes the issue and restores a usable state.
+    pik_cloud.account_data["meters"][0]["unit_name"] = "м³"
+    _set_tariff(pik_cloud, value=6.0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert _owned_issues(hass, mock_config_entry) == {}
+    state = hass.states.get(tariff_entity_id)
+    assert state is not None
+    assert state.state == "6.0"
+    assert state.attributes["unit_of_measurement"] == "m³"
+
+
+async def test_unknown_unit_issue_is_removed_when_meter_disappears(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """A meter missing from a successful snapshot no longer owns an issue."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    pik_cloud.account_data["meters"][0]["unit_name"] = UNKNOWN_UNIT
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(_owned_issues(hass, mock_config_entry)) == 1
+
+    pik_cloud.account_data["meters"] = []
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert _owned_issues(hass, mock_config_entry) == {}
+
+
+async def test_missing_reading_is_unknown_not_unavailable(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """A known unit with no reading is a valid unknown value."""
+    _set_tariff(pik_cloud, value=None)
 
     state = await _tariff_state(hass, pik_cloud, mock_config_entry)
 
-    assert state.state == "5.0"
-    assert state.attributes["unit_of_measurement"] == "ГДж"
+    assert state is not None
+    assert state.state == "unknown"
+    assert state.attributes["unit_of_measurement"] == "m³"
+
+
+async def test_unload_removes_only_owned_unit_issues(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """Unloading the entry cleans up its issues and leaves others alone."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    pik_cloud.account_data["meters"][0]["unit_name"] = UNKNOWN_UNIT
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue_id = next(iter(issues))
+
+    ir.async_create_issue(
+        hass,
+        "other_integration",
+        "foreign_issue",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="foreign_issue",
+    )
+
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = ir.async_get(hass)
+    assert (DOMAIN, issue_id) not in registry.issues
+    assert ("other_integration", "foreign_issue") in registry.issues
 
 
 async def test_attributes_expose_user_value(

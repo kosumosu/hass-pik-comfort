@@ -30,6 +30,7 @@ from custom_components.pik_comfort.const import (
     DOMAIN,
 )
 from custom_components.pik_comfort.runtime import PikComfortConfigEntry
+from custom_components.pik_comfort.units import unit_details
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -239,18 +240,19 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
             "resource_type": meter_object.resource_type.name.lower(),
         }
 
-        for tariff in sorted(meter_object.tariffs, key=lambda x: x.type):
-            for key, value in {
-                "value": tariff.value,
-                "monthly_average": tariff.average_in_month,
-                "submitted_value": tariff.user_value,
-                "submitted_at": (
-                    tariff.user_value_updated.isoformat()
-                    if tariff.user_value_updated
-                    else None
-                ),
-            }.items():
-                attributes[f"tariff_{tariff.type}_{key}"] = value
+        if unit_details(meter_object.unit_name) is not None:
+            for tariff in sorted(meter_object.tariffs, key=lambda x: x.type):
+                for key, value in {
+                    "value": tariff.value,
+                    "monthly_average": tariff.average_in_month,
+                    "submitted_value": tariff.user_value,
+                    "submitted_at": (
+                        tariff.user_value_updated.isoformat()
+                        if tariff.user_value_updated
+                        else None
+                    ),
+                }.items():
+                    attributes[f"tariff_{tariff.type}_{key}"] = value
 
         attributes.update(
             {
