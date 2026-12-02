@@ -22,7 +22,10 @@
                     "base_url": "Server address",
                     "token": "Auth token"
                 },
-                "description": "Enter your credentials for the PIK Comfort app.\n\nAuth token is optional. Unless it is provided, you will be required to enter password token at the next step. Leave the server address empty to use the default cloud.",
+                "description": "Enter your credentials for the PIK Comfort app.\n\nAuth token is optional. Unless it is provided, you will be required to enter password token at the next step.",
+                "data_description": {
+                    "base_url": "Leave empty to use the default address: {default_base_url}."
+                },
                 "title": "Authorization"
             },
             "password_input": {
@@ -48,7 +51,10 @@
                     "base_url": "Server address",
                     "request_new_token": "Request a new authentication token"
                 },
-                "description": "The current token is filled in below. Replace it with another token, or request a new one with your account password. Leave the server address empty to use the default cloud; only the address shape is checked, and you are responsible for what it points at. The password is never stored.",
+                "description": "The current token is filled in below. Replace it with another token, or request a new one with your account password. Only the address shape is checked, and you are responsible for what it points at. The password is never stored.",
+                "data_description": {
+                    "base_url": "Leave empty to use the default address: {default_base_url}."
+                },
                 "title": "Connection settings"
             },
             "reconfigure_password": {

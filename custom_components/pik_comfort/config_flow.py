@@ -102,9 +102,11 @@ def _suggested_base_url(
     Empty means the default backend, so the default address is never
     prefilled: otherwise reopening the form looks like the address is pinned.
     Only a custom address from the entry or a value the user just typed is
-    shown.
+    shown. After a redisplay the submitted value wins: the frontend drops an
+    emptied optional field, and falling back to the stored address would undo
+    the clearing.
     """
-    if user_input is not None and CONF_BASE_URL in user_input:
+    if user_input is not None:
         return user_input.get(CONF_BASE_URL) or ""
     return stored_base_url or ""
 
@@ -339,6 +341,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
             description_placeholders={
                 "error_code": error_code,
                 "error_message": error_message,
+                "default_base_url": PikComfortAPI.BASE_PIK_URL,
             },
         )
 
@@ -414,6 +417,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
             description_placeholders={
                 "error_code": error_code or "<?>",
                 "error_message": error_message or "<?>",
+                "default_base_url": PikComfortAPI.BASE_PIK_URL,
             },
         )
 

@@ -14,6 +14,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
+from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.config_flow import CONF_TOKEN_TTL
 from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
@@ -127,6 +128,22 @@ async def test_user_form_leaves_base_url_empty(hass, pik_cloud):
         marker.schema: marker for marker in result["data_schema"].schema
     }
     assert markers[CONF_BASE_URL].description["suggested_value"] == ""
+
+
+async def test_base_url_field_explains_default(hass, pik_cloud):
+    """The field hint names the runtime default instead of hardcoding it."""
+    result = await _start_user_flow(hass)
+
+    assert (
+        result["description_placeholders"]["default_base_url"]
+        == PikComfortAPI.BASE_PIK_URL
+    )
+
+    for name in ("ru.json", "en.json"):
+        data = json.loads((TRANSLATIONS / name).read_text(encoding="utf-8"))
+        for step in ("user", "reconfigure"):
+            hint = data["config"]["step"][step]["data_description"]["base_url"]
+            assert "{default_base_url}" in hint
 
 
 @pytest.mark.fake_cloud

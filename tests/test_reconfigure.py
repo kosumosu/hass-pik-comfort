@@ -11,6 +11,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
+from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.config_flow import (
     CONF_REQUEST_NEW_TOKEN,
     CONF_TOKEN_TTL,
@@ -56,6 +57,10 @@ async def test_reconfigure_form_shows_current_token(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
     assert result["errors"] == {}
+    assert (
+        result["description_placeholders"]["default_base_url"]
+        == PikComfortAPI.BASE_PIK_URL
+    )
 
     fields = {field["name"]: field for field in _serialize_form(result)}
     assert set(fields) == {CONF_TOKEN, CONF_BASE_URL, CONF_REQUEST_NEW_TOKEN}
@@ -299,6 +304,36 @@ async def test_reconfigure_resets_base_url_to_default(
     # Reopening the form must not resurrect the default address: the field
     # shows only a pinned custom address, and an empty field means default.
     result = await _start_reconfigure(hass, mock_config_entry)
+    markers = {
+        marker.schema: marker for marker in result["data_schema"].schema
+    }
+    assert markers[CONF_BASE_URL].description["suggested_value"] == ""
+
+
+@pytest.mark.fake_cloud
+async def test_reconfigure_cleared_base_url_stays_empty_after_error(
+    hass, pik_cloud, mock_config_entry, allow_negative_auth: None
+):
+    """Clearing the address is not undone when token validation fails."""
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        data={**mock_config_entry.data, CONF_BASE_URL: base_url},
+    )
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    # The frontend omits an optional text field that the user emptied.
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_TOKEN: "invalid-" + secrets.token_hex(8)},
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {CONF_TOKEN: "auth_token_invalid"}
     markers = {
         marker.schema: marker for marker in result["data_schema"].schema
     }
