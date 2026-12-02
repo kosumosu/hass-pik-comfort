@@ -73,8 +73,15 @@ async def async_process_update(
     meter_entities = entities.get(PikComfortMeterSensor, [])
     old_meter_entities = list(meter_entities)
 
+    info = api_object.info
+    if info is None:
+        # Keep the existing entities instead of removing all of them: a
+        # missing snapshot is not evidence that accounts disappeared.
+        _LOGGER.warning("Account data is not available, skipping entity sync")
+        return
+
     # Process accounts
-    for account in api_object.info.accounts:
+    for account in info.accounts:
         account_key = (account.type, account.id)
 
         # Process meters per account
@@ -204,7 +211,10 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
     @final
     def extra_state_attributes(self) -> Mapping[str, Any]:
         meter_object = self.meter_object
-        device_state_attributes = {
+        if meter_object is None:
+            return {}
+
+        attributes = {
             ATTR_DEVICE_CLASS: "pik_comfort_meter",
             "has_user_readings": meter_object.has_user_readings,
             "factory_number": meter_object.factory_number,
@@ -223,9 +233,9 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
                     else None
                 ),
             }.items():
-                device_state_attributes[f"tariff_{tariff.type}_{key}"] = value
+                attributes[f"tariff_{tariff.type}_{key}"] = value
 
-        device_state_attributes.update(
+        attributes.update(
             {
                 "is_auto": meter_object.is_auto,
                 "is_individual": meter_object.is_individual,
@@ -240,7 +250,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
             }
         )
 
-        return device_state_attributes
+        return attributes
 
     @staticmethod
     def get_submit_call_args(
@@ -277,7 +287,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
 
         meter_object = self.meter_object
 
-        if not meter_object.is_auto:
+        if meter_object is not None and not meter_object.is_auto:
             self.platform.async_register_entity_service(
                 SERVICE_PUSH_READINGS,
                 SERVICE_PUSH_READINGS_SCHEMA,
@@ -313,9 +323,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
 
         hass.bus.async_fire(event_type=event_id, event_data=event_data)
 
-        notification_content: bool = call_data[
-            ATTR_NOTIFICATION
-        ]
+        notification_content: bool = call_data.get(ATTR_NOTIFICATION, False)
 
         if notification_content:
             persistent_notification.create(

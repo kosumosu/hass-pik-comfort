@@ -8,6 +8,13 @@ from homeassistant.helpers import entity_registry as er
 
 from .fake_cloud import FakePikCloud
 
+from custom_components.pik_comfort.binary_sensor import PikComfortMeterSensor
+from custom_components.pik_comfort.sensor import (
+    PikComfortLastPaymentSensor,
+    PikComfortLastReceiptSensor,
+    PikComfortTicketSensor,
+)
+
 pytestmark = pytest.mark.fake_cloud
 
 TARIFF_UNIQUE_ID = f"{FakePikCloud.PHONE}__meter_tariff__meter-0001__1"
@@ -80,3 +87,47 @@ async def test_attributes_expose_user_value(
     assert state.attributes["value"] == 123.45
     assert state.attributes["user_value"] == 123.0
     assert state.attributes["state_class"] == "total_increasing"
+
+
+async def test_entities_survive_missing_source_data(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+) -> None:
+    """A vanished account or meter yields an empty state instead of a crash."""
+    await _setup_entry(hass, mock_config_entry)
+    entities = mock_config_entry.runtime_data.entities
+
+    payment = entities[PikComfortLastPaymentSensor][0]
+    monkeypatch.setattr(
+        PikComfortLastPaymentSensor,
+        "account_object",
+        property(lambda self: None),
+    )
+    assert payment.native_value is None
+    assert payment.extra_state_attributes == {}
+
+    receipt = entities[PikComfortLastReceiptSensor][0]
+    monkeypatch.setattr(
+        PikComfortLastReceiptSensor,
+        "account_object",
+        property(lambda self: None),
+    )
+    assert receipt.native_value is None
+    assert receipt.extra_state_attributes == {}
+
+    ticket = entities[PikComfortTicketSensor][0]
+    monkeypatch.setattr(
+        PikComfortTicketSensor,
+        "_ticket_object",
+        property(lambda self: None),
+    )
+    assert ticket.native_value is None
+    assert ticket.extra_state_attributes == {}
+
+    meter = entities[PikComfortMeterSensor][0]
+    monkeypatch.setattr(
+        PikComfortMeterSensor,
+        "meter_object",
+        property(lambda self: None),
+    )
+    assert meter.is_on is None
+    assert meter.extra_state_attributes == {}

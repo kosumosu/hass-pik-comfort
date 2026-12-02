@@ -4,7 +4,7 @@ from itertools import chain
 from typing import Any, Dict, List, Mapping, Optional, Type, TypeVar, final
 
 from homeassistant.components.sensor import SensorStateClass, SensorEntity, SensorDeviceClass
-from homeassistant.const import ATTR_ATTRIBUTION, STATE_UNAVAILABLE
+from homeassistant.const import ATTR_ATTRIBUTION
 from homeassistant.core import HomeAssistant
 
 from custom_components.pik_comfort._base import (
@@ -52,8 +52,15 @@ async def async_process_update(
     tariff_entities = entities.get(PikComfortMeterTariffSensor, [])
     old_tariff_entities = list(tariff_entities)
 
+    info = api_object.info
+    if info is None:
+        # Keep the existing entities instead of removing all of them: a
+        # missing snapshot is not evidence that accounts disappeared.
+        _LOGGER.warning("Account data is not available, skipping entity sync")
+        return
+
     # Process accounts
-    for account in api_object.info.accounts:
+    for account in info.accounts:
         # Process last payment per account
         account_key = (account.type, account.id)
         existing_entity = None
@@ -207,10 +214,13 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
         )
 
     @property
-    def native_value(self) -> str:
-        last_payment = self.account_object.last_payment
+    def native_value(self) -> Optional[str]:
+        account_object = self.account_object
+        last_payment = (
+            account_object.last_payment if account_object is not None else None
+        )
         if last_payment is None:
-            return STATE_UNAVAILABLE
+            return None
 
         return last_payment.status.name.lower()
 
@@ -219,13 +229,14 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
         return "pik_comfort_last_payment"
 
     @property
-    def extra_state_attributes(self) -> Optional[Mapping[str, Any]]:
-        last_payment = self.account_object.last_payment
-
-        if last_payment is None:
-            return None
-
+    def extra_state_attributes(self) -> Mapping[str, Any]:
         account_object = self.account_object
+        last_payment = (
+            account_object.last_payment if account_object is not None else None
+        )
+
+        if account_object is None or last_payment is None:
+            return {}
 
         return {
             "amount": last_payment.amount,
@@ -315,11 +326,11 @@ class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
         return f"Ticket №{ticket_id}"
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> Optional[str]:
         ticket_object = self._ticket_object
 
         if ticket_object is None:
-            return STATE_UNAVAILABLE
+            return None
 
         return ticket_object.status.name.lower()
 
@@ -331,6 +342,8 @@ class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
             return {}
 
         account_object = self.account_object
+        if account_object is None:
+            return {}
 
         return {
             "number": ticket_object.number,
@@ -393,7 +406,10 @@ class PikComfortLastReceiptSensor(SensorEntity, BasePikComfortEntity):
 
     @property
     def native_value(self) -> float | None:
-        last_receipt = self.account_object.last_receipt
+        account_object = self.account_object
+        last_receipt = (
+            account_object.last_receipt if account_object is not None else None
+        )
 
         if last_receipt is None:
             return None
@@ -406,12 +422,13 @@ class PikComfortLastReceiptSensor(SensorEntity, BasePikComfortEntity):
 
     @property
     def extra_state_attributes(self) -> Mapping[str, Any]:
-        last_receipt = self.account_object.last_receipt
-
-        if last_receipt is None:
-            return {}
-
         account_object = self.account_object
+        last_receipt = (
+            account_object.last_receipt if account_object is not None else None
+        )
+
+        if account_object is None or last_receipt is None:
+            return {}
 
         return {
             "type": last_receipt.type,
