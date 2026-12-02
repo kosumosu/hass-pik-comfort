@@ -11,11 +11,16 @@ from homeassistant.const import CONF_PASSWORD, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
 
+from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.config_flow import (
     CONF_REQUEST_NEW_TOKEN,
     CONF_TOKEN_TTL,
 )
-from custom_components.pik_comfort.const import CONF_BASE_URL, CONF_DEVICE_NAME, DOMAIN
+from custom_components.pik_comfort.const import (
+    CONF_BASE_URL,
+    CONF_DEVICE_NAME,
+    DOMAIN,
+)
 
 from .conftest import Credentials
 from .fake_cloud import FakePikCloud
@@ -44,7 +49,7 @@ async def _setup_entry(hass, entry) -> None:
 async def test_reconfigure_form_shows_current_token(
     hass, pik_cloud, mock_config_entry
 ):
-    """Reconfigure exposes the token and the password re-auth option."""
+    """Reconfigure exposes the connection data and the password re-auth option."""
     await _setup_entry(hass, mock_config_entry)
 
     result = await _start_reconfigure(hass, mock_config_entry)
@@ -54,9 +59,17 @@ async def test_reconfigure_form_shows_current_token(
     assert result["errors"] == {}
 
     fields = {field["name"]: field for field in _serialize_form(result)}
-    assert set(fields) == {CONF_TOKEN, CONF_REQUEST_NEW_TOKEN}
+    assert set(fields) == {CONF_TOKEN, CONF_BASE_URL, CONF_REQUEST_NEW_TOKEN}
     assert fields[CONF_TOKEN]["default"] == mock_config_entry.data[CONF_TOKEN]
     assert fields[CONF_TOKEN]["type"] == "string"
+
+    markers = {
+        marker.schema: marker for marker in result["data_schema"].schema
+    }
+    assert (
+        markers[CONF_BASE_URL].description["suggested_value"]
+        == PikComfortAPI.BASE_PIK_URL
+    )
 
 
 async def test_reconfigure_with_same_token_keeps_entry(
@@ -201,10 +214,69 @@ async def test_reconfigure_reports_invalid_password(
     assert result["errors"] == {CONF_PASSWORD: "password_invalid"}
 
 
-async def test_reconfigure_keeps_base_url(
+@pytest.mark.fake_cloud
+async def test_reconfigure_keeps_base_url(hass, pik_cloud, mock_config_entry):
+    """Reconfigure keeps the pinned backend address when it is unchanged."""
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        data={**mock_config_entry.data, CONF_BASE_URL: base_url},
+    )
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    markers = {
+        marker.schema: marker for marker in result["data_schema"].schema
+    }
+    assert (
+        markers[CONF_BASE_URL].description["suggested_value"] == base_url
+    )
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_BASE_URL: base_url,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert mock_config_entry.data[CONF_BASE_URL] == base_url
+
+
+@pytest.mark.fake_cloud
+async def test_reconfigure_stores_custom_base_url(
     hass, pik_cloud, mock_config_entry
 ):
-    """Reconfigure never drops the pinned backend address."""
+    """A new backend address is validated and pinned to the entry."""
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+
+    await _setup_entry(hass, mock_config_entry)
+    assert CONF_BASE_URL not in mock_config_entry.data
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_BASE_URL: base_url + "/",
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    # The trailing slash is normalized away.
+    assert mock_config_entry.data[CONF_BASE_URL] == base_url
+
+
+@pytest.mark.fake_cloud
+async def test_reconfigure_resets_base_url_to_default(
+    hass, pik_cloud, mock_config_entry
+):
+    """An empty address removes the pinned backend and falls back to default."""
     base_url = str(pik_cloud.client.make_url("")).rstrip("/")
     mock_config_entry.add_to_hass(hass)
     hass.config_entries.async_update_entry(
@@ -217,8 +289,71 @@ async def test_reconfigure_keeps_base_url(
     result = await _start_reconfigure(hass, mock_config_entry)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {CONF_TOKEN: mock_config_entry.data[CONF_TOKEN]},
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_BASE_URL: "",
+        },
     )
 
     assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert CONF_BASE_URL not in mock_config_entry.data
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "ftp://example.com",
+        "http://",
+        "http://user:password@example.com",
+        "http://example.com/api?query=1",
+        "http://example.com/#fragment",
+    ],
+)
+async def test_reconfigure_rejects_invalid_base_url(
+    hass, pik_cloud, mock_config_entry, base_url: str
+):
+    """Malformed addresses are rejected before touching the network."""
+    await _setup_entry(hass, mock_config_entry)
+    original_data = dict(mock_config_entry.data)
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_BASE_URL: base_url,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {CONF_BASE_URL: "base_url_invalid"}
+    assert mock_config_entry.data == original_data
+
+
+@pytest.mark.fake_cloud
+async def test_reconfigure_password_uses_new_base_url(
+    hass, pik_cloud, pik_credentials: Credentials, mock_config_entry
+):
+    """The password is exchanged against the newly entered backend address."""
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+
+    await _setup_entry(hass, mock_config_entry)
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_BASE_URL: base_url, CONF_REQUEST_NEW_TOKEN: True},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PASSWORD: pik_credentials.password},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
     assert mock_config_entry.data[CONF_BASE_URL] == base_url
+    assert mock_config_entry.data[CONF_TOKEN] == FakePikCloud.TOKEN

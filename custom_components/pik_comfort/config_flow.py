@@ -338,7 +338,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Replace connection data: the token, or a new token from a password."""
+        """Replace connection data: the token and/or the backend address."""
         entry = self._get_reconfigure_entry()
         self._phone_number = entry.data[CONF_PHONE_NUMBER]
         self._device_name = entry.options.get(
@@ -350,45 +350,62 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
         error_message = None
 
         if user_input is not None:
-            if user_input.get(CONF_REQUEST_NEW_TOKEN):
-                return await self.async_step_reconfigure_password()
-
-            auth_token = (user_input.get(CONF_TOKEN) or "").strip()
-            if not auth_token:
-                auth_token = entry.data[CONF_TOKEN]
-
             try:
-                new_token = await self._async_reauth_token(
-                    password=None,
-                    auth_token=auth_token,
-                )
-            except BaseException as error:
-                intl_error_string, error_message, error_code = _handle_exception(
-                    self._phone_number, error
-                )
-                if is_auth_error(error):
-                    errors[CONF_TOKEN] = "auth_token_invalid"
-                else:
-                    errors[CONF_BASE] = intl_error_string
+                base_url = _normalize_base_url(user_input.get(CONF_BASE_URL))
+            except ValueError:
+                errors[CONF_BASE_URL] = "base_url_invalid"
             else:
-                if new_token == entry.data[CONF_TOKEN]:
-                    return self.async_abort(reason="reconfigure_successful")
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data_updates={CONF_TOKEN: new_token},
-                )
+                # None means the default backend, which is not pinned to data.
+                self._base_url = base_url
+
+                if user_input.get(CONF_REQUEST_NEW_TOKEN):
+                    return await self.async_step_reconfigure_password()
+
+                auth_token = (user_input.get(CONF_TOKEN) or "").strip()
+                if not auth_token:
+                    auth_token = entry.data[CONF_TOKEN]
+
+                try:
+                    new_token = await self._async_reauth_token(
+                        password=None,
+                        auth_token=auth_token,
+                    )
+                except BaseException as error:
+                    intl_error_string, error_message, error_code = _handle_exception(
+                        self._phone_number, error
+                    )
+                    if is_auth_error(error):
+                        errors[CONF_TOKEN] = "auth_token_invalid"
+                    else:
+                        errors[CONF_BASE] = intl_error_string
+                else:
+                    return self._async_reconfigure_finish(entry, new_token)
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=vol.Schema(
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required(
+                            CONF_TOKEN,
+                            default=(user_input or {}).get(CONF_TOKEN)
+                            or entry.data[CONF_TOKEN],
+                        ): cv.string,
+                        vol.Optional(CONF_BASE_URL): cv.string,
+                        vol.Optional(
+                            CONF_REQUEST_NEW_TOKEN, default=False
+                        ): cv.boolean,
+                    }
+                ),
                 {
-                    vol.Required(
-                        CONF_TOKEN,
-                        default=(user_input or {}).get(CONF_TOKEN)
-                        or entry.data[CONF_TOKEN],
-                    ): cv.string,
-                    vol.Optional(CONF_REQUEST_NEW_TOKEN, default=False): cv.boolean,
-                }
+                    CONF_BASE_URL: (
+                        (user_input or {}).get(CONF_BASE_URL)
+                        if user_input is not None
+                        and CONF_BASE_URL in user_input
+                        else entry.data.get(CONF_BASE_URL)
+                        or PikComfortAPI.BASE_PIK_URL
+                    )
+                },
             ),
             errors=errors,
             description_placeholders={
@@ -427,10 +444,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
                     else:
                         errors[CONF_BASE] = intl_error_string
                 else:
-                    return self.async_update_reload_and_abort(
-                        entry,
-                        data_updates={CONF_TOKEN: new_token},
-                    )
+                    return self._async_reconfigure_finish(entry, new_token)
 
         return self.async_show_form(
             step_id="reconfigure_password",
@@ -450,6 +464,22 @@ class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
                 "error_message": error_message or "<?>",
             },
         )
+
+    def _async_reconfigure_finish(
+        self, entry: ConfigEntry, token: str
+    ) -> Dict[str, Any]:
+        """Store the connection data and reload only when something changed."""
+        data = dict(entry.data)
+        data[CONF_TOKEN] = token
+        if self._base_url and self._base_url != DEFAULT_BASE_URL:
+            data[CONF_BASE_URL] = self._base_url
+        else:
+            data.pop(CONF_BASE_URL, None)
+
+        if data == dict(entry.data):
+            return self.async_abort(reason="reconfigure_successful")
+
+        return self.async_update_reload_and_abort(entry, data=data)
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]

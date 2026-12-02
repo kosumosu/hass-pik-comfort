@@ -46,9 +46,10 @@
             "reconfigure": {
                 "data": {
                     "token": "Auth token",
+                    "base_url": "Server address",
                     "request_new_token": "Request a new authentication token"
                 },
-                "description": "The current token is filled in below. Replace it with another token, or request a new one with your account password. The password is never stored.",
+                "description": "The current token is filled in below. Replace it with another token, or request a new one with your account password. Leave the server address empty to use the default cloud; only the address shape is checked, and you are responsible for what it points at. The password is never stored.",
                 "title": "Connection settings"
             },
             "reconfigure_password": {
