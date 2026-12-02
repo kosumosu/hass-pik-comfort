@@ -448,14 +448,15 @@ async def test_entity_removal_is_idempotent(hass, pik_cloud, mock_config_entry):
     await entity.async_will_remove_from_hass()
 
 
-def test_uuid_validator_rejects_trailing_characters() -> None:
+@pytest.mark.parametrize("suffix", ["-extra", "\n"])
+def test_uuid_validator_rejects_trailing_characters(suffix: str) -> None:
     """The validator matches the whole string, not just its prefix."""
     value = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 
     assert UUID_VALIDATOR(value.upper()) == value
 
     with pytest.raises(vol.Invalid):
-        UUID_VALIDATOR(value + "-extra")
+        UUID_VALIDATOR(value + suffix)
 
 
 async def test_services_are_registered(hass, pik_cloud, mock_config_entry):
