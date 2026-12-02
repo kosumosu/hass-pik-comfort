@@ -14,8 +14,6 @@ from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
-    DATA_COORDINATOR,
-    DATA_FINAL_CONFIG,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -42,8 +40,7 @@ async def test_setup_succeeds(hass, pik_cloud, mock_config_entry):
     await _setup_entry(hass, mock_config_entry)
 
     assert mock_config_entry.state is ConfigEntryState.LOADED
-    assert mock_config_entry.entry_id in hass.data[DOMAIN]
-    assert hass.data[DOMAIN][mock_config_entry.entry_id].info is not None
+    assert mock_config_entry.runtime_data.api_object.info is not None
 
     registry = er.async_get(hass)
     entities = er.async_entries_for_config_entry(
@@ -162,7 +159,7 @@ async def test_entry_uses_its_own_base_url(
     )
     await _setup_entry(hass, entry)
 
-    api_object = hass.data[DOMAIN][entry.entry_id]
+    api_object = entry.runtime_data.api_object
     assert api_object.base_url == base_url
     assert api_object.info is not None
 
@@ -204,8 +201,8 @@ async def test_entries_can_use_different_backends(
     await _setup_entry(hass, first_entry)
     await _setup_entry(hass, second_entry)
 
-    assert hass.data[DOMAIN][first_entry.entry_id].base_url == first_url
-    assert hass.data[DOMAIN][second_entry.entry_id].base_url == second_url
+    assert first_entry.runtime_data.api_object.base_url == first_url
+    assert second_entry.runtime_data.api_object.base_url == second_url
     assert pik_cloud.requests
     assert second_cloud.requests
 
@@ -364,9 +361,7 @@ async def test_unload_cleans_up(hass, pik_cloud, mock_config_entry):
     await hass.async_block_till_done()
 
     assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
-    assert entry_id not in hass.data[DOMAIN]
-    assert entry_id not in hass.data[DATA_COORDINATOR]
-    assert entry_id not in hass.data[DATA_FINAL_CONFIG]
+    assert not hasattr(mock_config_entry, "runtime_data")
 
     registry = er.async_get(hass)
     entities = er.async_entries_for_config_entry(registry, entry_id)

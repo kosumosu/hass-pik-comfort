@@ -14,7 +14,7 @@ import asyncio
 import logging
 import re
 from functools import partial
-from typing import Dict, Final, List, Mapping, Optional
+from typing import Final, List, Optional
 
 import voluptuous as vol
 from homeassistant import config_entries
@@ -34,6 +34,10 @@ from custom_components.pik_comfort.api import (
     get_random_device_name,
 )
 from custom_components.pik_comfort.coordinator import PikComfortCoordinator
+from custom_components.pik_comfort.runtime import (
+    PikComfortConfigEntry,
+    PikComfortRuntimeData,
+)
 from custom_components.pik_comfort.const import (
     ATTR_ACCOUNT_ID,
     ATTR_CLASSIFIER_ID,
@@ -59,11 +63,6 @@ from custom_components.pik_comfort.const import (
     CONF_NAME_FORMAT,
     CONF_PHONE_NUMBER,
     CONF_SDK_VERSION,
-    DATA_COORDINATOR,
-    DATA_ENTITIES,
-    DATA_FINAL_CONFIG,
-    DATA_PLATFORM_ENTITY_REGISTRARS,
-    DATA_YAML_CONFIG,
     DEFAULT_BASE_URL,
     DEFAULT_MAX_RESULTS,
     DEFAULT_NAME_FORMAT_EN_ACCOUNTS,
@@ -283,17 +282,16 @@ async def async_service_create_ticket(
 
     account: Optional[PikComfortAccount] = None
     account_id: str = service_call.data[ATTR_ACCOUNT_ID]
-    config_entry_id: Optional[str] = None
+    config_entry: Optional[PikComfortConfigEntry] = None
 
-    api_objects: Dict[str, PikComfortAPI] = hass.data[DOMAIN]
-    for existing_config_entry_id, existing_api_object in api_objects.items():
-        existing_info = existing_api_object.info
+    for existing_entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        existing_info = existing_entry.runtime_data.api_object.info
         if existing_info:
             existing_accounts = existing_info.accounts
             if existing_accounts:
                 for existing_account in existing_accounts:
                     if existing_account.id == account_id:
-                        config_entry_id = existing_config_entry_id
+                        config_entry = existing_entry
                         account = existing_account
                         break
 
@@ -302,7 +300,7 @@ async def async_service_create_ticket(
         _LOGGER.error(error_message)
         raise Exception(error_message)
 
-    phone_number = hass.data[DATA_FINAL_CONFIG][config_entry_id][CONF_PHONE_NUMBER]
+    phone_number = config_entry.data[CONF_PHONE_NUMBER]
     log_prefix = f"[{mask_username(phone_number)}] "
 
     classifier_id: str = service_call.data[ATTR_CLASSIFIER_ID]
@@ -343,28 +341,30 @@ async def async_service_search_ticket_classifiers(
 ):
     _LOGGER.debug(f"Searching ticket classifiers: {service_call} {hass}")
 
-    config_entry_id: Optional[str] = None
+    config_entry: Optional[PikComfortConfigEntry] = None
     api_object: Optional[PikComfortAPI] = None
     force_update: bool = bool(service_call.data.get(ATTR_FORCE_UPDATE))
 
-    api_objects: Dict[str, PikComfortAPI] = hass.data[DOMAIN]
-    for existing_config_entry_id, existing_api_object in api_objects.items():
+    loaded_entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    for existing_entry in loaded_entries:
+        existing_api_object = existing_entry.runtime_data.api_object
         if existing_api_object.classifiers:
             api_object = existing_api_object
-            config_entry_id = existing_config_entry_id
+            config_entry = existing_entry
             break
 
     if api_object is None:
         try:
-            config_entry_id, api_object = next(iter(api_objects.items()))
+            config_entry = next(iter(loaded_entries))
         except StopIteration:
             error_message = "Нет доступных конфигурационных записей / объектов API"
             _LOGGER.error(error_message)
             raise Exception(error_message)
         else:
+            api_object = config_entry.runtime_data.api_object
             force_update = True
 
-    phone_number = hass.data[DATA_FINAL_CONFIG][config_entry_id][CONF_PHONE_NUMBER]
+    phone_number = config_entry.data[CONF_PHONE_NUMBER]
     log_prefix = f"[{mask_username(phone_number)}] "
 
     if force_update:
@@ -415,7 +415,7 @@ async def async_service_search_ticket_classifiers(
     _LOGGER.info(log_prefix + message)
 
     event_data = {
-        ATTR_CONFIG_ENTRY_ID: config_entry_id,
+        ATTR_CONFIG_ENTRY_ID: config_entry.entry_id,
         ATTR_PHONE_NUMBER: api_object.username,
         ATTR_RESULTS: {classifier.id: classifier.name for classifier in results_list},
         ATTR_COUNT: len(results_list),
@@ -437,21 +437,16 @@ async def async_service_search_ticket_classifiers(
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, config_entry: config_entries.ConfigEntry
+    hass: HomeAssistant, config_entry: PikComfortConfigEntry
 ):
     data = config_entry.data
     username = data[CONF_PHONE_NUMBER]
-    entry_id = config_entry.entry_id
     log_prefix = f"[{mask_username(username)}] "
-    hass_data = hass.data
     phone_number, auth_token = data[CONF_PHONE_NUMBER], data[CONF_TOKEN]
     device_name = (
         config_entry.options.get(CONF_DEVICE_NAME) or get_random_device_name()
     )
     base_url = data.get(CONF_BASE_URL) or PikComfortAPI.BASE_PIK_URL
-    scan_interval = config_entry.options.get(
-        CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-    )
 
     _LOGGER.info(log_prefix + f"Применение конфигурационной записи")
 
@@ -466,16 +461,10 @@ async def async_setup_entry(
     coordinator = PikComfortCoordinator(hass, config_entry, api_object)
     await coordinator.async_config_entry_first_refresh()
 
-    # Create placeholders
-    final_config = dict(data)
-    final_config[CONF_BASE_URL] = base_url
-    final_config[CONF_DEVICE_NAME] = device_name
-    final_config[CONF_SCAN_INTERVAL] = scan_interval
-    hass_data.setdefault(DOMAIN, {})[entry_id] = api_object
-    hass_data.setdefault(DATA_COORDINATOR, {})[entry_id] = coordinator
-    hass_data.setdefault(DATA_ENTITIES, {})[entry_id] = {}
-    hass_data.setdefault(DATA_FINAL_CONFIG, {})[entry_id] = final_config
-    hass_data.setdefault(DATA_PLATFORM_ENTITY_REGISTRARS, {})[entry_id] = {}
+    config_entry.runtime_data = PikComfortRuntimeData(
+        api_object=api_object,
+        coordinator=coordinator,
+    )
 
     # Forward entry setup to sensor platform
     await hass.config_entries.async_forward_entry_setups(config_entry, SUPPORTED_PLATFORMS)
@@ -524,7 +513,8 @@ async def async_remove_config_entry_device(
     if not account_ids:
         return False
 
-    api_object = hass.data.get(DOMAIN, {}).get(config_entry.entry_id)
+    runtime = getattr(config_entry, "runtime_data", None)
+    api_object = runtime.api_object if runtime is not None else None
     info = getattr(api_object, "info", None)
     if info is None:
         return True
@@ -534,18 +524,17 @@ async def async_remove_config_entry_device(
 
 async def async_unload_entry(
     hass: HomeAssistant,
-    config_entry: config_entries.ConfigEntry,
+    config_entry: PikComfortConfigEntry,
 ) -> bool:
     """Unload Pik Comfort entry"""
     log_prefix = f"[{mask_username(config_entry.data[CONF_PHONE_NUMBER])}] "
-    entry_id = config_entry.entry_id
 
     # Stop scheduled and in-flight updates before platforms are unloaded so a
-    # reconciliation cannot run against half-removed entities or popped data.
-    coordinator = hass.data[DATA_COORDINATOR].get(entry_id)
-    if coordinator is not None:
-        await coordinator.async_shutdown()
-        await coordinator.async_cancel_update()
+    # reconciliation cannot run against half-removed entities or runtime data.
+    runtime = getattr(config_entry, "runtime_data", None)
+    if runtime is not None:
+        await runtime.coordinator.async_shutdown()
+        await runtime.coordinator.async_cancel_update()
 
     tasks = [
         hass.config_entries.async_forward_entry_unload(config_entry, domain)
@@ -555,21 +544,6 @@ async def async_unload_entry(
     unload_ok = all(await asyncio.gather(*tasks))
 
     if unload_ok:
-        # Stop the update coordinator and forget the runtime data
-        hass.data[DATA_COORDINATOR].pop(entry_id)
-
-        # Close API object
-        hass.data[DOMAIN].pop(entry_id)
-
-        # Remove final configuration from entry
-        hass.data[DATA_FINAL_CONFIG].pop(entry_id)
-
-        # Remove entity holders
-        hass.data[DATA_ENTITIES].pop(entry_id)
-
-        # Remove platform entity registrars
-        hass.data[DATA_PLATFORM_ENTITY_REGISTRARS].pop(entry_id)
-
         _LOGGER.info(log_prefix + "Интеграция выгружена")
 
     else:

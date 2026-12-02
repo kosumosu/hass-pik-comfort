@@ -18,7 +18,6 @@ from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
     CONF_PHONE_NUMBER,
-    DATA_FINAL_CONFIG,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MIN_SCAN_INTERVAL,
@@ -462,9 +461,11 @@ async def test_options_flow_reloads_loaded_entry(
 
     assert mock_config_entry.state is ConfigEntryState.LOADED
     assert mock_config_entry.options[CONF_SCAN_INTERVAL] == 120
-    final_config = hass.data[DATA_FINAL_CONFIG][mock_config_entry.entry_id]
-    assert final_config[CONF_SCAN_INTERVAL] == 120
-    assert final_config[CONF_DEVICE_NAME] == "pytest-device-renamed"
+    assert mock_config_entry.options[CONF_DEVICE_NAME] == "pytest-device-renamed"
+    assert (
+        mock_config_entry.runtime_data.coordinator.update_interval.total_seconds()
+        == 120
+    )
 
 
 async def test_options_flow_does_not_store_default_interval(
@@ -493,9 +494,10 @@ async def test_options_flow_does_not_store_default_interval(
         CONF_DEVICE_NAME: "pytest-device-renamed"
     }
     assert mock_config_entry.state is ConfigEntryState.LOADED
-    final_config = hass.data[DATA_FINAL_CONFIG][mock_config_entry.entry_id]
-    assert final_config[CONF_DEVICE_NAME] == "pytest-device-renamed"
-    assert final_config[CONF_SCAN_INTERVAL] == DEFAULT_SCAN_INTERVAL
+    assert (
+        mock_config_entry.runtime_data.coordinator.update_interval.total_seconds()
+        == DEFAULT_SCAN_INTERVAL
+    )
 
 
 async def test_options_flow_rejects_too_low_interval(

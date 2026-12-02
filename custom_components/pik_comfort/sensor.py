@@ -4,11 +4,9 @@ from itertools import chain
 from typing import Any, Dict, List, Mapping, Optional, Type, TypeVar, final
 
 from homeassistant.components.sensor import SensorStateClass, SensorEntity, SensorDeviceClass
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ATTRIBUTION, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 
-from custom_components.pik_comfort import DOMAIN
 from custom_components.pik_comfort._base import (
     BasePikComfortEntity,
     async_setup_entry_for_platforms,
@@ -23,15 +21,16 @@ from custom_components.pik_comfort.api import (
     MeterResourceType,
 
 )
-from custom_components.pik_comfort.const import ATTRIBUTION, DATA_ENTITIES
+from custom_components.pik_comfort.const import ATTRIBUTION
+from custom_components.pik_comfort.runtime import PikComfortConfigEntry
 
 _TBasePikComfortEntity = TypeVar("_TBasePikComfortEntity", bound=BasePikComfortEntity)
 
 
 async def async_process_update(
-        hass: HomeAssistant, config_entry_id: str, async_add_entities
+        hass: HomeAssistant, config_entry: PikComfortConfigEntry, async_add_entities
 ) -> None:
-    api_object: PikComfortAPI = hass.data[DOMAIN][config_entry_id]
+    api_object: PikComfortAPI = config_entry.runtime_data.api_object
 
     new_entities = []
     remove_tasks = []
@@ -39,7 +38,7 @@ async def async_process_update(
     # Retrieve entities with their types
     entities: Dict[
         Type[_TBasePikComfortEntity], List[_TBasePikComfortEntity]
-    ] = hass.data[DATA_ENTITIES][config_entry_id]
+    ] = config_entry.runtime_data.entities
 
     last_payment_entities = entities.get(PikComfortLastPaymentSensor, [])
     old_last_payment_entities = list(last_payment_entities)
@@ -67,7 +66,7 @@ async def async_process_update(
 
         if existing_entity is None:
             new_entities.append(
-                PikComfortLastPaymentSensor(config_entry_id, *account_key)
+                PikComfortLastPaymentSensor(config_entry, *account_key)
             )
         else:
             existing_entity.async_schedule_update_ha_state(force_refresh=False)
@@ -83,7 +82,7 @@ async def async_process_update(
 
         if existing_entity is None:
             new_entities.append(
-                PikComfortLastReceiptSensor(config_entry_id, *account_key)
+                PikComfortLastReceiptSensor(config_entry, *account_key)
             )
         else:
             existing_entity.async_schedule_update_ha_state(force_refresh=False)
@@ -101,7 +100,7 @@ async def async_process_update(
 
             if existing_entity is None:
                 new_entities.append(
-                    PikComfortTicketSensor(config_entry_id, *account_key, *ticket_key)
+                    PikComfortTicketSensor(config_entry, *account_key, *ticket_key)
                 )
             else:
                 existing_entity.async_schedule_update_ha_state(force_refresh=False)
@@ -118,7 +117,7 @@ async def async_process_update(
                         break
                 if existing_entity is None:
                     new_entities.append(
-                        PikComfortMeterTariffSensor(config_entry_id,
+                        PikComfortMeterTariffSensor(config_entry,
                                                     account.type, account.id, *tariff_key)
                     )
                 else:
@@ -150,12 +149,10 @@ async def async_process_update(
 
 
 async def async_setup_entry(
-        hass: HomeAssistant, config_entry: ConfigEntry, async_add_entities
+        hass: HomeAssistant, config_entry: PikComfortConfigEntry, async_add_entities
 ) -> bool:
-    config_entry_id = config_entry.entry_id
-
     async def _async_process_update() -> None:
-        return await async_process_update(hass, config_entry_id, async_add_entities)
+        return await async_process_update(hass, config_entry, async_add_entities)
 
     await async_setup_entry_for_platforms(hass, config_entry, _async_process_update)
 
@@ -250,14 +247,14 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
 class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
     def __init__(
             self,
-            config_entry_id: str,
+            config_entry: PikComfortConfigEntry,
             account_type: str,
             account_id: str,
             ticket_type: str,
             ticket_id: str,
     ) -> None:
         SensorEntity.__init__(self)
-        BasePikComfortEntity.__init__(self, config_entry_id, account_type, account_id)
+        BasePikComfortEntity.__init__(self, config_entry, account_type, account_id)
 
         self.ticket_type: str = ticket_type
         self.ticket_id: str = ticket_id
@@ -451,14 +448,14 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
 
     def __init__(
             self,
-            config_entry_id: str,
+            config_entry: PikComfortConfigEntry,
             account_type: str,
             account_id: str,
             meter_id: str,
             tariff_type: str,
     ) -> None:
         SensorEntity.__init__(self)
-        BasePikComfortEntity.__init__(self, config_entry_id, account_type, account_id)
+        BasePikComfortEntity.__init__(self, config_entry, account_type, account_id)
         self.meter_id: str = meter_id
         self.tariff_type: str = tariff_type
 

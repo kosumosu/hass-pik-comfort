@@ -12,11 +12,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
 
-from custom_components.pik_comfort.const import (
-    DATA_COORDINATOR,
-    DEFAULT_SCAN_INTERVAL,
-    DOMAIN,
-)
+from custom_components.pik_comfort.const import DEFAULT_SCAN_INTERVAL, DOMAIN
 
 pytestmark = pytest.mark.fake_cloud
 
@@ -55,7 +51,7 @@ async def test_coordinator_uses_scan_interval_option(
     )
     await _setup_entry(hass, mock_config_entry)
 
-    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
+    coordinator = mock_config_entry.runtime_data.coordinator
     assert coordinator.update_interval == timedelta(seconds=120)
 
 
@@ -65,7 +61,7 @@ async def test_periodic_update_starts_reauth_when_token_expires(
     """An expired token during a scheduled refresh starts the reauth flow."""
     await _setup_entry(hass, mock_config_entry)
 
-    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
+    coordinator = mock_config_entry.runtime_data.coordinator
     assert coordinator.last_update_success
 
     pik_cloud.token_invalidated = True
@@ -93,7 +89,7 @@ async def test_periodic_update_recovers_after_temporary_error(
     """A non-auth failure marks entities unavailable but keeps retrying."""
     await _setup_entry(hass, mock_config_entry)
 
-    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
+    coordinator = mock_config_entry.runtime_data.coordinator
 
     pik_cloud.dashboard_error = {"code": "server_error", "message": "boom"}
     await coordinator.async_refresh()
@@ -118,7 +114,7 @@ async def test_concurrent_updates_share_one_request(
     """Simultaneous manual updates join one fetch and one reconciliation."""
     await _setup_entry(hass, mock_config_entry)
 
-    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
+    coordinator = mock_config_entry.runtime_data.coordinator
     registry = er.async_get(hass)
     entities_before = len(
         er.async_entries_for_config_entry(registry, mock_config_entry.entry_id)
@@ -140,8 +136,8 @@ async def test_update_waits_for_running_update(
     """A non-forced update waits for the running one without fetching again."""
     await _setup_entry(hass, mock_config_entry)
 
-    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
-    api_object = hass.data[DOMAIN][mock_config_entry.entry_id]
+    coordinator = mock_config_entry.runtime_data.coordinator
+    api_object = mock_config_entry.runtime_data.api_object
     original_update = api_object.async_update_info
     calls = 0
     started = asyncio.Event()
@@ -175,8 +171,8 @@ async def test_force_update_runs_another_pass(
     """A forced update waits for the running one and then fetches again."""
     await _setup_entry(hass, mock_config_entry)
 
-    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
-    api_object = hass.data[DOMAIN][mock_config_entry.entry_id]
+    coordinator = mock_config_entry.runtime_data.coordinator
+    api_object = mock_config_entry.runtime_data.api_object
     original_update = api_object.async_update_info
     calls = 0
     started = asyncio.Event()
@@ -210,8 +206,8 @@ async def test_unload_cancels_running_update(
     """Unloading an entry does not wait for a stuck update or reconcile."""
     await _setup_entry(hass, mock_config_entry)
 
-    coordinator = hass.data[DATA_COORDINATOR][mock_config_entry.entry_id]
-    api_object = hass.data[DOMAIN][mock_config_entry.entry_id]
+    coordinator = mock_config_entry.runtime_data.coordinator
+    api_object = mock_config_entry.runtime_data.api_object
     started = asyncio.Event()
     never = asyncio.Event()
 

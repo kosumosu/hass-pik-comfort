@@ -5,7 +5,6 @@ from typing import Any, Dict, Final, Mapping, Optional, Union, final
 import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.components.binary_sensor import BinarySensorEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
@@ -27,9 +26,9 @@ from custom_components.pik_comfort.const import (
     ATTR_NOTIFICATION,
     ATTR_READINGS,
     ATTR_SUCCESS,
-    DATA_ENTITIES,
     DOMAIN,
 )
+from custom_components.pik_comfort.runtime import PikComfortConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,10 +62,10 @@ SERVICE_PUSH_READINGS_SCHEMA = cv.make_entity_service_schema({
 
 
 async def async_process_update(
-    hass: HomeAssistant, config_entry_id: str, async_add_entities
+    hass: HomeAssistant, config_entry: PikComfortConfigEntry, async_add_entities
 ) -> None:
-    api_object: PikComfortAPI = hass.data[DOMAIN][config_entry_id]
-    entities = hass.data[DATA_ENTITIES][config_entry_id]
+    api_object: PikComfortAPI = config_entry.runtime_data.api_object
+    entities = config_entry.runtime_data.entities
 
     new_entities = []
     remove_tasks = []
@@ -91,7 +90,7 @@ async def async_process_update(
 
             if existing_entity is None:
                 new_entities.append(
-                    PikComfortMeterSensor(config_entry_id, *account_key, *meter_key)
+                    PikComfortMeterSensor(config_entry, *account_key, *meter_key)
                 )
             else:
                 existing_entity.async_schedule_update_ha_state(force_refresh=False)
@@ -116,12 +115,10 @@ async def async_process_update(
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, config_entry: ConfigEntry, async_add_entities
+    hass: HomeAssistant, config_entry: PikComfortConfigEntry, async_add_entities
 ) -> bool:
-    config_entry_id = config_entry.entry_id
-
     async def _async_process_update() -> None:
-        return await async_process_update(hass, config_entry_id, async_add_entities)
+        return await async_process_update(hass, config_entry, async_add_entities)
 
     await async_setup_entry_for_platforms(hass, config_entry, _async_process_update)
 
@@ -131,13 +128,13 @@ async def async_setup_entry(
 class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
     def __init__(
         self,
-        config_entry_id: str,
+        config_entry: PikComfortConfigEntry,
         account_type: str,
         account_id: str,
         meter_type: str,
         meter_id: str,
     ) -> None:
-        BasePikComfortEntity.__init__(self, config_entry_id, account_type, account_id)
+        BasePikComfortEntity.__init__(self, config_entry, account_type, account_id)
         BinarySensorEntity.__init__(self)
 
         self.meter_type: str = meter_type

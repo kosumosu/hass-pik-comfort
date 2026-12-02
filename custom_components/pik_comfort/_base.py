@@ -3,7 +3,6 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, Awaitable, Callable, Dict, Optional
 
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import entity_platform
@@ -11,13 +10,10 @@ from homeassistant.helpers.entity import Entity
 
 from custom_components.pik_comfort.const import (
     CONF_PHONE_NUMBER,
-    DATA_COORDINATOR,
-    DATA_FINAL_CONFIG,
-    DATA_PLATFORM_ENTITY_REGISTRARS,
     DOMAIN,
-    DATA_ENTITIES,
     SUPPORTED_PLATFORMS,
 )
+from custom_components.pik_comfort.runtime import PikComfortConfigEntry
 from custom_components.pik_comfort.api import (
     PikComfortAPI,
     PikComfortAccount,
@@ -29,9 +25,9 @@ _LOGGER = logging.getLogger(__name__)
 
 class BasePikComfortEntity(Entity, ABC):
     def __init__(
-        self, config_entry_id: str, account_type: str, account_id: str
+        self, config_entry: PikComfortConfigEntry, account_type: str, account_id: str
     ) -> None:
-        self._config_entry_id = config_entry_id
+        self._config_entry = config_entry
 
         self.account_type: str = account_type
         self.account_id: str = account_id
@@ -52,9 +48,7 @@ class BasePikComfortEntity(Entity, ABC):
 
     @property
     def device_info(self) -> Dict[str, Any]:
-        phone_number = self.hass.data[DATA_FINAL_CONFIG][self._config_entry_id][
-            CONF_PHONE_NUMBER
-        ]
+        phone_number = self._config_entry.data[CONF_PHONE_NUMBER]
         device_info = {
             "manufacturer": "PIK Comfort",
             "identifiers": {(DOMAIN, f"{phone_number}|{self.account_id}")},
@@ -80,9 +74,7 @@ class BasePikComfortEntity(Entity, ABC):
         The same account can be served by several phone numbers, so the phone
         number scopes every registry key of this entry.
         """
-        phone_number = self.hass.data[DATA_FINAL_CONFIG][self._config_entry_id][
-            CONF_PHONE_NUMBER
-        ]
+        phone_number = self._config_entry.data[CONF_PHONE_NUMBER]
         return f"{phone_number}__"
 
     @property
@@ -92,11 +84,11 @@ class BasePikComfortEntity(Entity, ABC):
 
     @property
     def api_object(self) -> PikComfortAPI:
-        return self.hass.data[DOMAIN][self._config_entry_id]
+        return self._config_entry.runtime_data.api_object
 
     @property
     def coordinator(self) -> PikComfortCoordinator:
-        return self.hass.data[DATA_COORDINATOR][self._config_entry_id]
+        return self._config_entry.runtime_data.coordinator
 
     @property
     def should_poll(self) -> bool:
@@ -107,14 +99,12 @@ class BasePikComfortEntity(Entity, ABC):
         return self.coordinator.last_update_success
 
     async def async_added_to_hass(self) -> None:
-        self.hass.data[DATA_ENTITIES][self._config_entry_id].setdefault(
+        self._config_entry.runtime_data.entities.setdefault(
             self.__class__, []
         ).append(self)
 
     async def async_will_remove_from_hass(self) -> None:
-        self.hass.data[DATA_ENTITIES][self._config_entry_id][self.__class__].remove(
-            self
-        )
+        self._config_entry.runtime_data.entities[self.__class__].remove(self)
 
     async def async_update(self) -> None:
         await self.coordinator.async_update()
@@ -122,13 +112,12 @@ class BasePikComfortEntity(Entity, ABC):
 
 async def async_handle_data_update(
     hass: HomeAssistant,
-    config_entry_id: str,
+    config_entry: PikComfortConfigEntry,
 ) -> None:
-    platform_entity_registrars = hass.data[DATA_PLATFORM_ENTITY_REGISTRARS][
-        config_entry_id
-    ]
+    runtime = config_entry.runtime_data
+    platform_entity_registrars = runtime.platform_entity_registrars
 
-    phone_number = hass.data[DATA_FINAL_CONFIG][config_entry_id][CONF_PHONE_NUMBER]
+    phone_number = config_entry.data[CONF_PHONE_NUMBER]
     log_prefix = f"[{phone_number}] "
 
     tasks: Dict[str, asyncio.Task] = {}
@@ -163,7 +152,7 @@ async def async_handle_data_update(
 
 async def async_setup_entry_for_platforms(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    config_entry: PikComfortConfigEntry,
     async_process_update: Callable[[], Awaitable[None]],
 ) -> None:
     platform = entity_platform.async_get_current_platform()
@@ -180,11 +169,8 @@ async def async_setup_entry_for_platforms(
         _LOGGER.error(log_prefix + log_message)
         raise ConfigEntryNotReady(log_message)
 
-    config_entry_id = config_entry.entry_id
-
-    platform_entity_registrars = hass.data[DATA_PLATFORM_ENTITY_REGISTRARS][
-        config_entry_id
-    ]
+    runtime = config_entry.runtime_data
+    platform_entity_registrars = runtime.platform_entity_registrars
     platform_entity_registrars[platform.domain] = async_process_update
 
     if len(platform_entity_registrars) != len(SUPPORTED_PLATFORMS):
@@ -193,9 +179,9 @@ async def async_setup_entry_for_platforms(
 
     _LOGGER.debug(log_prefix + "Планирование распределения загрузки платформ")
 
-    coordinator: PikComfortCoordinator = hass.data[DATA_COORDINATOR][config_entry_id]
+    coordinator = runtime.coordinator
     coordinator.async_set_reconcile_callback(
-        lambda: async_handle_data_update(hass, config_entry_id)
+        lambda: async_handle_data_update(hass, config_entry)
     )
 
     @callback
@@ -214,7 +200,7 @@ async def async_setup_entry_for_platforms(
     # Perform initial update with retrieved data
     # (assuming data is available when platforms are set up)
     try:
-        await async_handle_data_update(hass, config_entry_id)
+        await async_handle_data_update(hass, config_entry)
 
     except BaseException as error:
         _LOGGER.error(log_prefix + f"Первичное обновление не выполнено: {error}")
