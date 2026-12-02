@@ -297,25 +297,6 @@ class PikComfortAPI:
 
         return response_data
 
-    async def async_request_otp_code(self) -> int:
-        if self.username is None:
-            raise PikComfortException("Username is not set")
-
-        response_data = await self.async_request(
-            "/request-sms-password/",
-            data={"phone": self.username},
-            action_title="OTP token request",
-            authenticated=False,
-        )
-
-        try:
-            return response_data["ttl"]
-        except KeyError:
-            _LOGGER.error(
-                f"[{self}] Response does not contain TTL details: {response_data}"
-            )
-            raise PikComfortException("Response does not contain TTL details")
-
     async def async_authenticate(self, password: str, ttl: Optional[int] = None) -> None:
         if self.username is None:
             raise PikComfortException("Username is not set")

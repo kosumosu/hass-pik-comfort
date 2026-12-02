@@ -10,7 +10,6 @@
             "unknown_error": "Неизвестная ошибка: {error_message}",
             "password_invalid": "Пароль неверный. Проверьте правильность ввода пароля.",
             "token_ttl_invalid": "Время жизни токена должно быть положительным числом секунд.",
-            "device_name_invalid": "Имя устройства должно содержать не менее 3 символов.",
             "base_url_invalid": "Укажите адрес http:// или https:// с именем хоста, без учётных данных, параметров и якоря.",
             "password_or_token_required": "Укажите пароль или токен авторизации — ровно одно из двух."
         },
@@ -67,12 +66,7 @@
     },
     "options": {
         "error": {
-            "api_error": "Ошибка API: {error_message}",
-            "server_error": "Ошибка сервера ({error_code}): {error_message}",
-            "request_error": "Ошибка запроса: {error_message}",
-            "unknown_error": "Неизвестная ошибка: {error_message}",
-            "otp_token_invalid": "Provided OTP token is invalid! Please, check your input, and try again.",
-            "otp_token_expired": "Confirmation token expired. Please, request a new one.",
+            "device_name_invalid": "Имя устройства должно содержать не менее 3 символов.",
             "scan_interval_too_low": "Минимальный интервал – {min_scan_interval} секунд"
         },
         "step": {
@@ -82,14 +76,6 @@
                     "scan_interval": "Интервал обновления данных"
                 },
                 "description": "Имя устройства используется только в технических данных обращений в поддержку. На авторизацию и обновление данных оно не влияет."
-            },
-            "otp_input": {
-                "data": {
-                    "otp_code": "Код из СМС",
-                    "request_new_otp_code": "Запросить новый код"
-                },
-                "description": "Введите код подтверждения из СМС, отправленного на номер: {phone_number}.\n\nТокен может когда-то истечь. Тогда придётся заново авторизоваться.",
-                "title": "Подтверждение по СМС"
             }
         }
     },

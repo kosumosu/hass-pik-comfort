@@ -1,7 +1,6 @@
 import logging
 import re
 from abc import ABC, abstractmethod
-from time import time
 from typing import Any, ClassVar, Dict, Final, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -132,7 +131,7 @@ def _handle_exception(
     return intl_error_code, error_message, error_code
 
 
-class _WithOTPInput(FlowHandler, ABC):
+class _WithPasswordInput(FlowHandler, ABC):
     def __init__(self) -> None:
         self._device_name: str = get_random_device_name()
         self._phone_number: Optional[str] = None
@@ -198,10 +197,6 @@ class _WithOTPInput(FlowHandler, ABC):
             errors=errors,
         )
 
-    async def _async_request_otp_code(self, api_object: PikComfortAPI) -> None:
-        ttl = await api_object.async_request_otp_code()
-        self._otp_expires_at = time() + ttl
-
     async def _async_test_authentication(self) -> Dict[str, Any]:
         phone_number, auth_token = self._phone_number, self._auth_token
         log_prefix = f"[{mask_username(phone_number)}] "
@@ -228,7 +223,7 @@ class _WithOTPInput(FlowHandler, ABC):
         return self._create_entry()
 
 
-class PikComfortConfigFlow(ConfigFlow, _WithOTPInput, domain=DOMAIN):
+class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
     """Configuration flow for the `pik_comfort` integration"""
 
     VERSION: ClassVar[int] = 8

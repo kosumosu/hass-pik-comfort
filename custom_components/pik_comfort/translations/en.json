@@ -11,7 +11,6 @@
             "request_error": "Request error: {error_message}",
             "unknown_error": "Unknown error: {error_message}",
             "token_ttl_invalid": "Token lifetime must be a positive number of seconds.",
-            "device_name_invalid": "Device name must be at least 3 characters long.",
             "base_url_invalid": "Enter an http:// or https:// address with a host name, without credentials, query or fragment.",
             "password_or_token_required": "Enter either a password or an authentication token, not both and not neither."
         },
@@ -68,10 +67,7 @@
     },
     "options": {
         "error": {
-            "api_error": "API error: {error_message}",
-            "server_error": "Server error ({error_code}): {error_message}",
-            "request_error": "Request error: {error_message}",
-            "unknown_error": "Unknown error: {error_message}",
+            "device_name_invalid": "Device name must be at least 3 characters long.",
             "scan_interval_too_low": "Minimum interval – {min_scan_interval} seconds"
         },
         "step": {
@@ -81,14 +77,6 @@
                     "scan_interval": "Data update interval"
                 },
                 "description": "The device name is only used in the technical details of support tickets. It does not affect authorization or data updates."
-            },
-            "otp_input": {
-                "data": {
-                    "otp_code": "SMS code",
-                    "request_new_otp_code": "Request new code"
-                },
-                "description": "Enter confirmation code send by SMS to: {phone_number}.\n\nThe code will expire eventually. You will have to re-authorize then.",
-                "title": "SMS Confirmation"
             }
         }
     },
