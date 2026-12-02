@@ -120,6 +120,16 @@ async def async_process_update(
             await asyncio.gather(*remove_tasks, return_exceptions=True)
             raise
 
+        # ``asyncio.wait`` only waits for the removals; it does not surface
+        # their failures. Retrieve every result before raising so no task
+        # exception is left unobserved and a failed removal fails the update.
+        removal_errors = [
+            task.exception() for task in remove_tasks if not task.cancelled()
+        ]
+        for error in removal_errors:
+            if error is not None:
+                raise error
+
 
 async def async_setup_entry(
     hass: HomeAssistant, config_entry: PikComfortConfigEntry, async_add_entities

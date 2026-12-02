@@ -12,7 +12,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
 
+from custom_components.pik_comfort.binary_sensor import PikComfortMeterSensor
 from custom_components.pik_comfort.const import DEFAULT_SCAN_INTERVAL, DOMAIN
+from custom_components.pik_comfort.sensor import PikComfortTicketSensor
 
 pytestmark = pytest.mark.fake_cloud
 
@@ -151,6 +153,42 @@ async def test_refresh_tolerates_missing_account_number(
 
     assert coordinator.last_update_success
     assert account.number is None
+
+
+@pytest.mark.parametrize(
+    ("entity_class", "payload_key"),
+    [
+        pytest.param(PikComfortTicketSensor, "tickets", id="sensor-ticket"),
+        pytest.param(PikComfortMeterSensor, "meters", id="binary-sensor-meter"),
+    ],
+)
+async def test_entity_removal_failure_marks_update_failed(
+    hass, pik_cloud, mock_config_entry, monkeypatch, entity_class, payload_key
+):
+    """A failed entity removal must not be reported as a successful update."""
+    await _setup_entry(hass, mock_config_entry)
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    assert mock_config_entry.runtime_data.entities[entity_class]
+
+    original_remove = entity_class.async_remove
+    removal_calls = 0
+
+    async def _fail_first_remove(self) -> None:
+        nonlocal removal_calls
+        removal_calls += 1
+        if removal_calls == 1:
+            raise RuntimeError("entity removal failed")
+        await original_remove(self)
+
+    monkeypatch.setattr(entity_class, "async_remove", _fail_first_remove)
+
+    pik_cloud.account_data[payload_key].clear()
+    await coordinator.async_update(force=True)
+    await hass.async_block_till_done()
+
+    assert removal_calls == 1
+    assert not coordinator.last_update_success
 
 
 async def test_concurrent_updates_share_one_request(
