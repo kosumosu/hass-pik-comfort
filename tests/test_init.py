@@ -386,6 +386,31 @@ async def test_services_are_registered(hass, pik_cloud, mock_config_entry):
         assert hass.services.has_service(DOMAIN, "push_readings")
 
 
+@pytest.mark.fake_cloud
+async def test_search_ticket_classifiers_uses_loaded_entry(
+    hass, pik_cloud, mock_config_entry
+):
+    """The service resolves the API object through the loaded entry runtime."""
+    await _setup_entry(hass, mock_config_entry)
+
+    events = []
+    hass.bus.async_listen(f"{DOMAIN}_search_ticket_classifiers", events.append)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "search_ticket_classifiers",
+        {"query": "test"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    assert len(events) == 1
+    event_data = events[0].data
+    assert event_data["config_entry_id"] == mock_config_entry.entry_id
+    assert event_data["count"] == 1
+    assert event_data["results"] == {"classifier-0001": "Test classifier"}
+
+
 @pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
 async def test_migrate_entry(hass, version: int):
     """Older config entries are migrated to the current schema."""

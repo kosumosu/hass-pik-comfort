@@ -33,17 +33,11 @@ from custom_components.pik_comfort.api import (
     TicketClassifier,
     get_random_device_name,
 )
-from custom_components.pik_comfort.coordinator import PikComfortCoordinator
-from custom_components.pik_comfort.runtime import (
-    PikComfortConfigEntry,
-    PikComfortRuntimeData,
-)
 from custom_components.pik_comfort.const import (
     ATTR_ACCOUNT_ID,
     ATTR_CLASSIFIER_ID,
     ATTR_CONFIG_ENTRY_ID,
     ATTR_COUNT,
-    ATTR_DESCRIPTION,
     ATTR_FORCE_UPDATE,
     ATTR_IGNORE_CLASSIFIER_CHECK,
     ATTR_MAX_RESULTS,
@@ -54,30 +48,19 @@ from custom_components.pik_comfort.const import (
     ATTR_RESULTS,
     ATTR_SUCCESS,
     ATTR_TICKET_ID,
-    CONF_ACCOUNTS,
     CONF_BASE_URL,
-    CONF_BRANCH,
-    CONF_CHARGES,
     CONF_DEVICE_NAME,
-    CONF_METERS,
-    CONF_NAME_FORMAT,
     CONF_PHONE_NUMBER,
-    CONF_SDK_VERSION,
     DEFAULT_BASE_URL,
     DEFAULT_MAX_RESULTS,
-    DEFAULT_NAME_FORMAT_EN_ACCOUNTS,
-    DEFAULT_NAME_FORMAT_EN_CHARGES,
-    DEFAULT_NAME_FORMAT_EN_METERS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     SUPPORTED_PLATFORMS,
-    ATTR_CLASSIFIER_ID,
-    ATTR_FORCE_UPDATE,
-    ATTR_IGNORE_CLASSIFIER_CHECK,
-    ATTR_MAX_RESULTS,
-    ATTR_MESSAGE,
-    ATTR_QUERY,
-    ATTR_TICKET_ID,
+)
+from custom_components.pik_comfort.coordinator import PikComfortCoordinator
+from custom_components.pik_comfort.runtime import (
+    PikComfortConfigEntry,
+    PikComfortRuntimeData,
 )
 
 _LOGGER = logging.getLogger(__name__)
