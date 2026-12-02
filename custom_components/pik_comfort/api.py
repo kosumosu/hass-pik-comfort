@@ -759,6 +759,13 @@ class PikComfortAccount(_BaseIdentifiableModel):
         await self.building.update_from_json(json_data["building"])
         await self.premise.update_from_json(json_data["premise"])
 
+        await PikComfortMeter.update_list_with_models(
+            self.meters, json_data["meters"], self.api
+        )
+        await PikComfortPayment.update_list_with_models(
+            self.payments, json_data["payments"], self.api
+        )
+
         await PikComfortTicket.update_list_with_models(
             self.tickets, json_data["tickets"], self.api
         )
@@ -1438,7 +1445,9 @@ class PikComfortMeter(_BaseIdentifiableModel):
         assert self.id == json_data["_uid"], "UID does not match"
         assert self.type == json_data["_type"], "type does not match"
 
-        await Tariff.update_list_with_models(self.tariffs, json_data["tariffs"])
+        await Tariff.update_list_with_models(
+            self.tariffs, json_data["tariffs"], self.api
+        )
 
         date_next_recalibration = (
             datetime.fromisoformat(json_data["date_next_recalibration"]).date()
@@ -1567,7 +1576,10 @@ class Tariff(_BaseModel):
 
     @classmethod
     async def update_list_with_models(
-            cls: Type[_T], target_list: List[_T], json_data_list: List[Mapping[str, Any]]
+            cls: Type[_T],
+            target_list: List[_T],
+            json_data_list: List[Mapping[str, Any]],
+            api_object: PikComfortAPI,
     ) -> None:
         cleanup: Set[int] = set()
         for item_data in json_data_list:
@@ -1576,12 +1588,14 @@ class Tariff(_BaseModel):
             current_tariff = None
 
             for existing_object in target_list:
-                if tariff_type.type == tariff_type:
+                if existing_object.type == tariff_type:
                     current_tariff = existing_object
                     break
 
             if current_tariff is None:
-                target_list.append(await cls.create_from_json(item_data))
+                target_list.append(
+                    await cls.create_from_json(item_data, api_object)
+                )
 
             else:
                 await current_tariff.update_from_json(item_data)

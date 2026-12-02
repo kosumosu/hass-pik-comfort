@@ -19,6 +19,9 @@ EVENT = f"{DOMAIN}_push_readings"
 
 METER_UNIQUE_ID = f"{FakePikCloud.PHONE}__meter__meter__meter-0001"
 TARIFF_UNIQUE_ID = f"{FakePikCloud.PHONE}__meter_tariff__meter-0001__1"
+LAST_PAYMENT_UNIQUE_ID = (
+    f"{FakePikCloud.PHONE}__last_payment__account__account-0001"
+)
 
 
 async def _setup_entry(hass: HomeAssistant, entry) -> None:
@@ -205,14 +208,6 @@ async def test_push_readings_is_silent_by_default(
     assert _notifications(hass) == {}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "PikComfortAccount.update_from_json does not refresh meters; the "
-        "sensor keeps the value loaded at setup. Remove this marker with the "
-        "fix for stale meter readings."
-    ),
-)
 async def test_push_readings_refreshes_the_meter_state(
     hass, pik_cloud: FakePikCloud, mock_config_entry
 ) -> None:
@@ -228,3 +223,21 @@ async def test_push_readings_refreshes_the_meter_state(
 
     assert pik_cloud.account_data["meters"][0]["tariffs"][0]["value"] == 130.0
     assert hass.states.get(tariff_entity_id).state == "130.0"
+
+
+async def test_coordinator_refresh_updates_the_last_payment(
+    hass, pik_cloud: FakePikCloud, mock_config_entry
+) -> None:
+    """Payments changed on the server are visible after a refresh."""
+    await _setup_entry(hass, mock_config_entry)
+    payment_entity_id = _entity_id(
+        hass, mock_config_entry, LAST_PAYMENT_UNIQUE_ID
+    )
+
+    assert hass.states.get(payment_entity_id).state == "accepted"
+
+    pik_cloud.account_data["payments"][0]["status"] = 3
+    await mock_config_entry.runtime_data.coordinator.async_update(force=True)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(payment_entity_id).state == "declined"
