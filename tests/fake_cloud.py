@@ -25,7 +25,7 @@ class FakePikCloud:
     """Small stateful fake of the PIK Comfort API."""
 
     PHONE = "79990000000"
-    PASSWORD = "test-password-not-a-secret"
+    PASSWORD = "password"
     TOKEN = "test-token-not-a-secret"
     USER_ID = "test-user-0001"
     DEVICE_NAME = "pytest-device"

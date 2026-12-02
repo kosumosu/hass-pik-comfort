@@ -321,6 +321,11 @@ async def test_password_is_not_logged(
 ):
     """The password never appears in logs, including debug output."""
     password = _require(pik_credentials.password, "PIK_COMFORT_PASSWORD")
+    if pik_cloud is not None:
+        # The development password is an ordinary word, so it occurs in
+        # unrelated log messages. Use a sentinel to test the submitted value.
+        password = f"sentinel-{secrets.token_hex(8)}"
+        pik_cloud.PASSWORD = password
     caplog.set_level(logging.DEBUG)
 
     result = await _start_user_flow(hass)
