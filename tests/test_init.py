@@ -5,11 +5,12 @@ from __future__ import annotations
 import secrets
 
 import pytest
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_SCAN_INTERVAL, CONF_TOKEN, CONF_USERNAME
 from homeassistant.helpers import entity_registry as er
 
-from custom_components.pik_comfort import async_migrate_entry
+from custom_components.pik_comfort import async_migrate_entry, UUID_VALIDATOR
 from custom_components.pik_comfort.const import (
     CONF_BASE_URL,
     CONF_DEVICE_NAME,
@@ -398,6 +399,16 @@ async def test_unload_cleans_up(hass, pik_cloud, mock_config_entry):
     assert all(
         state in (None, "unavailable") for state in remaining_states.values()
     ), remaining_states
+
+
+def test_uuid_validator_rejects_trailing_characters() -> None:
+    """The validator matches the whole string, not just its prefix."""
+    value = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    assert UUID_VALIDATOR(value.upper()) == value
+
+    with pytest.raises(vol.Invalid):
+        UUID_VALIDATOR(value + "-extra")
 
 
 async def test_services_are_registered(hass, pik_cloud, mock_config_entry):

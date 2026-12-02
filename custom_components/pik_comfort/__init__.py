@@ -231,7 +231,9 @@ async def async_migrate_entry(
     return True
 
 
-_RE_UUID_MATCH = re.compile(r"[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{8}")
+_RE_UUID_MATCH = re.compile(
+    r"^[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}$"
+)
 
 UUID_VALIDATOR: Final = vol.All(cv.string, str.lower, vol.Match(_RE_UUID_MATCH))
 
