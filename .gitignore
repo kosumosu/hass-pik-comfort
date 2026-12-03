@@ -129,3 +129,7 @@ dmypy.json
 
 # Local testing
 local_test.py
+
+# Local Home Assistant dev instance
+.dev/ha-config/*
+!.dev/ha-config/.gitkeep
