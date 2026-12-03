@@ -149,6 +149,10 @@
         "malformed_payment": {
             "title": "Malformed data for payment {payment}",
             "description": "PIK Comfort could not read the data for payment {payment}: {error}. The last payment is hidden until a complete update is received. Other payments and entities continue to update normally."
+        },
+        "malformed_receipt": {
+            "title": "Malformed data for receipt {receipt}",
+            "description": "PIK Comfort could not read the data for receipt {receipt}: {error}. The last receipt is hidden until a complete update is received. Other receipts and entities continue to update normally."
         }
     },
     "title": "PIK Comfort"

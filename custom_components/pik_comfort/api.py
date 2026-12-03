@@ -79,6 +79,18 @@ PAYMENT_PARSE_ERRORS: Final = (
 
 MAX_PAYMENT_ERROR_LENGTH: Final = 200
 
+# A receipt is parsed as one atomic unit, including nested turnover groups and
+# balance records. Programming errors are intentionally not swallowed here.
+RECEIPT_PARSE_ERRORS: Final = (
+    KeyError,
+    TypeError,
+    ValueError,
+    AssertionError,
+    IndexError,
+)
+
+MAX_RECEIPT_ERROR_LENGTH: Final = 200
+
 
 class MeterFailure(NamedTuple):
     """Structured failure metadata for one meter in a dashboard snapshot."""
@@ -299,6 +311,118 @@ def _payment_section_failure(
         error="payments section is not a list",
         label="payments",
     )
+
+
+class ReceiptFailure(NamedTuple):
+    """Structured failure metadata for one receipt in a dashboard snapshot."""
+
+    key: str
+    receipt_type: Optional[str]
+    period: Optional[date]
+    error: str
+    label: Optional[str] = None
+
+
+def _unidentified_receipt_key(
+    account_type: str, account_id: str, index: int
+) -> str:
+    """Return a bounded account-scoped key for an unidentifiable receipt."""
+    return f"unidentified:{account_type}:{account_id}:{index}"
+
+
+def receipt_failure_key(receipt_type: str, period: date) -> str:
+    """Return the stable key that identifies one receipt across refreshes."""
+    return f"{receipt_type}:{period.isoformat()}"
+
+
+def _prepare_receipt_period(period_value: Any) -> date:
+    """Parse a receipt period or raise a field-specific error."""
+    if not isinstance(period_value, str) or not period_value:
+        raise ValueError("period must be a non-empty ISO date")
+    try:
+        return datetime.fromisoformat(period_value).date()
+    except (TypeError, ValueError) as error:
+        raise ValueError("period must be an ISO date") from error
+
+
+def _receipt_identity(item_data: Any) -> Optional[Tuple[str, date]]:
+    """Return ``(receipt_type, period)`` when an item can be reconciled."""
+    if not isinstance(item_data, Mapping):
+        return None
+
+    receipt_type = item_data.get("_type")
+    if not isinstance(receipt_type, str) or not receipt_type:
+        return None
+    try:
+        period = _prepare_receipt_period(item_data.get("period"))
+    except (TypeError, ValueError):
+        return None
+
+    return receipt_type, period
+
+
+def _format_receipt_error(error: BaseException) -> str:
+    """Describe a parse error without embedding unbounded payload content."""
+    if isinstance(error, KeyError) and error.args:
+        message = f"missing required field {error.args[0]!r}"
+    elif isinstance(error, AssertionError):
+        message = f"invalid receipt data: {error}"
+    else:
+        message = f"{type(error).__name__}: {error}"
+    return message[:MAX_RECEIPT_ERROR_LENGTH]
+
+
+def _receipt_identity_failure(
+    index: int, item_data: Any, account_type: str, account_id: str
+) -> ReceiptFailure:
+    """Build a bounded failure record for a receipt without usable identity."""
+    key = _unidentified_receipt_key(account_type, account_id, index)
+    label = f"item-{index}"
+    if not isinstance(item_data, Mapping):
+        error = f"receipt item {index} is not an object"
+    else:
+        problems: List[str] = []
+        receipt_type = item_data.get("_type")
+        if not isinstance(receipt_type, str) or not receipt_type:
+            problems.append("_type")
+
+        period_value = item_data.get("period")
+        if not isinstance(period_value, str) or not period_value:
+            problems.append("period")
+        else:
+            try:
+                _prepare_receipt_period(period_value)
+            except (TypeError, ValueError):
+                problems.append("period")
+
+        error = "missing or invalid identity: " + ", ".join(problems)
+
+    return ReceiptFailure(
+        key=key,
+        receipt_type=None,
+        period=None,
+        error=error,
+        label=label,
+    )
+
+
+def _receipt_section_failure(
+    account_type: str, account_id: str
+) -> ReceiptFailure:
+    """Build a bounded failure record for a non-list receipts section."""
+    return ReceiptFailure(
+        key=f"section:{account_type}:{account_id}",
+        receipt_type=None,
+        period=None,
+        error="receipts section is not a list",
+        label="receipts",
+    )
+
+
+def _validate_receipt_number(value: Any, field_name: str) -> None:
+    """Reject non-numeric receipt values with a field-specific error."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be numeric")
 
 
 def get_random_device_name() -> str:
@@ -919,6 +1043,8 @@ class PikComfortAccount(_BaseIdentifiableModel):
     ticket_failures: Dict[str, TicketFailure] = attr.ib(factory=dict)
     payment_failures: Dict[str, PaymentFailure] = attr.ib(factory=dict)
     payment_section_complete: bool = attr.ib(default=True)
+    receipt_failures: Dict[str, ReceiptFailure] = attr.ib(factory=dict)
+    receipt_section_complete: bool = attr.ib(default=True)
 
     def meter_failure(
         self, meter_type: str, meter_id: str
@@ -947,6 +1073,19 @@ class PikComfortAccount(_BaseIdentifiableModel):
         """Return whether the current payment data may be treated as latest."""
         return self.payment_section_complete and not self.payment_failures
 
+    def receipt_failure(
+        self, receipt_type: str, period: date
+    ) -> Optional[ReceiptFailure]:
+        """Return the failure recorded for a receipt in the latest snapshot."""
+        return self.receipt_failures.get(
+            receipt_failure_key(receipt_type, period)
+        )
+
+    @property
+    def receipts_are_authoritative(self) -> bool:
+        """Return whether the current receipt data may be treated as latest."""
+        return self.receipt_section_complete and not self.receipt_failures
+
     @property
     def last_payment(self) -> Optional["PikComfortPayment"]:
         if not self.payments_are_authoritative:
@@ -968,6 +1107,9 @@ class PikComfortAccount(_BaseIdentifiableModel):
 
     @property
     def last_receipt(self) -> Optional["PikComfortReceipt"]:
+        if not self.receipts_are_authoritative:
+            return None
+
         try:
             # noinspection PyUnresolvedReferences
             return next(
@@ -1022,8 +1164,15 @@ class PikComfortAccount(_BaseIdentifiableModel):
                 json_data["_uid"],
             )
         )
-        receipts = await PikComfortReceipt.create_from_json_list(
-            json_data["receipts"], api_object
+        (
+            receipts,
+            receipt_failures,
+            receipt_section_complete,
+        ) = await PikComfortReceipt.create_from_json_list_resilient(
+            json_data.get("receipts"),
+            api_object,
+            json_data["_type"],
+            json_data["_uid"],
         )
         meters, meter_failures = (
             await PikComfortMeter.create_from_json_list_resilient(
@@ -1093,6 +1242,8 @@ class PikComfortAccount(_BaseIdentifiableModel):
             ticket_failures=ticket_failures,
             payment_failures=payment_failures,
             payment_section_complete=payment_section_complete,
+            receipt_failures=receipt_failures,
+            receipt_section_complete=receipt_section_complete,
         )
 
     async def _async_update_meters(
@@ -1330,6 +1481,85 @@ class PikComfortAccount(_BaseIdentifiableModel):
         self.payment_failures = failures
         self.payment_section_complete = section_is_complete
 
+    async def _async_update_receipts(
+        self, json_data_list: Any
+    ) -> None:
+        """Rebuild receipts atomically, isolating a malformed receipt item."""
+        existing_by_key: Dict[Tuple[str, date], PikComfortReceipt] = {
+            (receipt.type, receipt.period): receipt
+            for receipt in self.receipts
+        }
+        candidates: List[PikComfortReceipt] = []
+        failures: Dict[str, ReceiptFailure] = {}
+        previous_failures = self.receipt_failures
+        matched: Set[Tuple[str, date]] = set()
+        seen_keys: Set[str] = set()
+        section_is_complete = True
+
+        if not isinstance(json_data_list, list):
+            section_is_complete = False
+            failure = _receipt_section_failure(self.type, self.id)
+            failures[failure.key] = failure
+            json_data_list = []
+
+        for index, item_data in enumerate(json_data_list):
+            # Track the item position as well as its identity so a previous
+            # unidentified failure is cleared when that item becomes readable.
+            seen_keys.add(_unidentified_receipt_key(self.type, self.id, index))
+            identity = _receipt_identity(item_data)
+            if identity is None:
+                section_is_complete = False
+                failure = _receipt_identity_failure(
+                    index, item_data, self.type, self.id
+                )
+                failures[failure.key] = failure
+                continue
+
+            receipt_type, period = identity
+            identity_key = (receipt_type, period)
+            key = receipt_failure_key(receipt_type, period)
+            seen_keys.add(key)
+            existing = existing_by_key.get(identity_key)
+
+            try:
+                # Build a fresh candidate instead of mutating the old object,
+                # so a partial failure cannot leave mixed old/new data.
+                candidate = await PikComfortReceipt.create_from_json(
+                    item_data, self.api
+                )
+            except RECEIPT_PARSE_ERRORS as error:
+                section_is_complete = False
+                failures[key] = ReceiptFailure(
+                    key=key,
+                    receipt_type=receipt_type,
+                    period=period,
+                    error=_format_receipt_error(error),
+                )
+                if existing is not None:
+                    candidates.append(existing)
+                    matched.add(identity_key)
+            else:
+                candidates.append(candidate)
+                matched.add(identity_key)
+
+        if not section_is_complete:
+            # Retain old receipts that cannot be confirmed as disappeared. Do
+            # not invent a failure per unmatched receipt: the actual section
+            # or item failure already keeps the last receipt unavailable.
+            for identity_key, existing in existing_by_key.items():
+                if identity_key not in matched:
+                    candidates.append(existing)
+
+            # Carry previous failures across incomplete sections until a
+            # complete response proves recovery or disappearance.
+            for key, previous in previous_failures.items():
+                if key not in seen_keys and key not in failures:
+                    failures[key] = previous
+
+        self.receipts = candidates
+        self.receipt_failures = failures
+        self.receipt_section_complete = section_is_complete
+
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.id == json_data["_uid"], "UID does not match"
         assert self.type == json_data["_type"], "type does not match"
@@ -1341,9 +1571,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
         await self._async_update_meters(json_data["meters"])
         await self._async_update_payments(json_data.get("payments"))
         await self._async_update_tickets(json_data["tickets"])
-        await PikComfortReceipt.update_list_with_models(
-            self.receipts, json_data["receipts"], self.api
-        )
+        await self._async_update_receipts(json_data.get("receipts"))
 
         last_readings_date, last_turnover_date, linked_at = self._prepare_dates(
             json_data
@@ -1835,13 +2063,16 @@ class PikComfortReceipt(_BaseModel):
 
     @classmethod
     async def create_from_json(cls, json_data: Mapping[str, Any], api_object: PikComfortAPI):
+        period = _prepare_receipt_period(json_data["period"])
+
+        turnover_groups_data = json_data["turnover_groups"]
+        if not isinstance(turnover_groups_data, list):
+            raise ValueError("turnover_groups must be a list")
         contents = await PikComfortReceiptTurnoverGroup.create_from_json_list(
-            json_data["turnover_groups"], api_object
+            turnover_groups_data, api_object
         )
 
-        period = datetime.fromisoformat(json_data["period"]).date()
-
-        return cls(
+        receipt = cls(
             api=api_object,
             type=json_data["_type"],
             period=period,
@@ -1857,6 +2088,86 @@ class PikComfortReceipt(_BaseModel):
             paid=json_data.get("paid"),
             debt=json_data.get("debt"),
         )
+        receipt._validate()
+        return receipt
+
+    def _validate(self) -> None:
+        """Reject values that last-receipt properties would rely on later."""
+        if not isinstance(self.type, str) or not self.type:
+            raise ValueError("type must be a non-empty string")
+        if not isinstance(self.period, date):
+            raise ValueError("period must be an ISO date")
+        for field_name in (
+            "charge",
+            "corrections",
+            "payment",
+            "initial",
+            "subsidy",
+            "total",
+            "penalty",
+        ):
+            _validate_receipt_number(
+                getattr(self, field_name), field_name
+            )
+        if not isinstance(self.contents, list):
+            raise ValueError("turnover_groups must be a list")
+        if self.paid is not None:
+            _validate_receipt_number(self.paid, "paid")
+        if self.debt is not None:
+            _validate_receipt_number(self.debt, "debt")
+
+    @classmethod
+    async def create_from_json_list_resilient(
+        cls,
+        json_data_list: Any,
+        api_object: PikComfortAPI,
+        account_type: str,
+        account_id: str,
+    ) -> Tuple[
+        List["PikComfortReceipt"], Dict[str, ReceiptFailure], bool
+    ]:
+        """Build receipts one by one, reporting malformed items instead of raising.
+
+        A receipt is a single atomic unit: if any required part, including its
+        nested turnover groups or balance records, cannot be parsed, no object
+        is produced for it. Items without a usable type and period are
+        reported under an account-scoped, bounded key.
+        """
+        receipts: List[PikComfortReceipt] = []
+        failures: Dict[str, ReceiptFailure] = {}
+
+        if not isinstance(json_data_list, list):
+            failure = _receipt_section_failure(account_type, account_id)
+            return receipts, {failure.key: failure}, False
+
+        section_is_complete = True
+        for index, item_data in enumerate(json_data_list):
+            identity = _receipt_identity(item_data)
+            if identity is None:
+                section_is_complete = False
+                failure = _receipt_identity_failure(
+                    index, item_data, account_type, account_id
+                )
+                failures[failure.key] = failure
+                continue
+
+            receipt_type, period = identity
+            key = receipt_failure_key(receipt_type, period)
+
+            try:
+                receipt = await cls.create_from_json(item_data, api_object)
+            except RECEIPT_PARSE_ERRORS as error:
+                section_is_complete = False
+                failures[key] = ReceiptFailure(
+                    key=key,
+                    receipt_type=receipt_type,
+                    period=period,
+                    error=_format_receipt_error(error),
+                )
+            else:
+                receipts.append(receipt)
+
+        return receipts, failures, section_is_complete
 
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.type == json_data["_type"], "type does not match"
@@ -1933,11 +2244,21 @@ class PikComfortReceiptTurnoverGroup(_BaseIdentifiableModel):
 
     @classmethod
     async def create_from_json(cls, json_data: Mapping[str, Any], api_object: PikComfortAPI):
-        turnover_balance_records = await TurnoverBalanceRecord.create_from_json_list(
-            json_data["turnover_balance_records"], api_object
+        if not isinstance(json_data, Mapping):
+            raise ValueError("turnover group must be an object")
+
+        records_data = json_data["turnover_balance_records"]
+        if not isinstance(records_data, list):
+            raise ValueError(
+                "turnover_balance_records must be a list"
+            )
+        turnover_balance_records = (
+            await TurnoverBalanceRecord.create_from_json_list(
+                records_data, api_object
+            )
         )
 
-        return cls(
+        group = cls(
             api=api_object,
             id=json_data["_uid"],
             type=json_data["_type"],
@@ -1956,6 +2277,30 @@ class PikComfortReceiptTurnoverGroup(_BaseIdentifiableModel):
             total=json_data["total"],
             turnover_balance_records=turnover_balance_records,
         )
+        group._validate()
+        return group
+
+    def _validate(self) -> None:
+        """Reject values that would make a receipt candidate unusable."""
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("id must be a non-empty string")
+        if not isinstance(self.type, str) or not self.type:
+            raise ValueError("type must be a non-empty string")
+        for field_name in (
+            "charge",
+            "corrections",
+            "payment",
+            "subsidy",
+            "penalty",
+            "total",
+        ):
+            _validate_receipt_number(
+                getattr(self, field_name), field_name
+            )
+        if not isinstance(self.turnover_balance_records, list):
+            raise ValueError(
+                "turnover_balance_records must be a list"
+            )
 
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.id == json_data["_uid"], "UID does not match"
@@ -1996,7 +2341,10 @@ class TurnoverBalanceRecord(_BaseIdentifiableModel):
 
     @classmethod
     async def create_from_json(cls, json_data: Mapping[str, Any], api_object: PikComfortAPI):
-        return cls(
+        if not isinstance(json_data, Mapping):
+            raise ValueError("turnover balance record must be an object")
+
+        record = cls(
             api=api_object,
             id=json_data["_uid"],
             type=json_data["_type"],
@@ -2010,6 +2358,31 @@ class TurnoverBalanceRecord(_BaseIdentifiableModel):
             payment=json_data["payment"],
             total=json_data["total"],
         )
+        record._validate()
+        return record
+
+    def _validate(self) -> None:
+        """Reject values that would make a receipt candidate unusable."""
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("id must be a non-empty string")
+        if not isinstance(self.type, str) or not self.type:
+            raise ValueError("type must be a non-empty string")
+        if not isinstance(self.service_name, str):
+            raise ValueError("service_name must be a string")
+        if not isinstance(self.service_code, str):
+            raise ValueError("service_code must be a string")
+        for field_name in (
+            "initial",
+            "charge",
+            "boosted_charge",
+            "corrections",
+            "subsidy",
+            "payment",
+            "total",
+        ):
+            _validate_receipt_number(
+                getattr(self, field_name), field_name
+            )
 
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.id == json_data["_uid"], "UID does not match"

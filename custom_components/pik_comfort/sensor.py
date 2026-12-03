@@ -26,6 +26,7 @@ from custom_components.pik_comfort.const import ATTRIBUTION
 from custom_components.pik_comfort.issues import (
     async_reconcile_malformed_meter_issues,
     async_reconcile_malformed_payment_issues,
+    async_reconcile_malformed_receipt_issues,
     async_reconcile_malformed_ticket_issues,
     async_reconcile_unknown_unit_issues,
 )
@@ -47,6 +48,7 @@ async def async_process_update(
     meter_failures = []
     ticket_failures = []
     payment_failures = []
+    receipt_failures = []
 
     # Retrieve entities with their types
     entities: Dict[
@@ -77,6 +79,7 @@ async def async_process_update(
         meter_failures.extend(account.meter_failures.values())
         ticket_failures.extend(account.ticket_failures.values())
         payment_failures.extend(account.payment_failures.values())
+        receipt_failures.extend(account.receipt_failures.values())
 
         # Process last payment per account
         account_key = (account.type, account.id)
@@ -153,6 +156,9 @@ async def async_process_update(
     )
     async_reconcile_malformed_payment_issues(
         hass, config_entry, payment_failures
+    )
+    async_reconcile_malformed_receipt_issues(
+        hass, config_entry, receipt_failures
     )
     async_reconcile_unknown_unit_issues(
         hass, config_entry, unknown_unit_meters
@@ -435,6 +441,7 @@ class PikComfortLastReceiptSensor(BasePikComfortEntity, SensorEntity):
         return bool(
             self.coordinator.last_update_success
             and account_object
+            and account_object.receipts_are_authoritative
             and account_object.last_receipt
         )
 

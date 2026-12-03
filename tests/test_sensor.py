@@ -144,6 +144,45 @@ def _add_payment(
     return payment
 
 
+LAST_RECEIPT_UNIQUE_ID = (
+    f"{FakePikCloud.PHONE}__last_receipt__account__account-0001"
+)
+
+RECEIPT_READING_ATTRIBUTES = {
+    "type",
+    "period",
+    "charge",
+    "corrections",
+    "payment",
+    "initial",
+    "subsidy",
+    "total",
+    "penalty",
+    "paid",
+    "debt",
+    "account_id",
+    "account_type",
+    "account_number",
+}
+
+
+def _add_receipt(
+    pik_cloud: FakePikCloud,
+    period: str,
+    **changes,
+) -> dict:
+    receipt = copy.deepcopy(pik_cloud.account_data["receipts"][0])
+    receipt.update(
+        {
+            "_uid": f"receipt-{period}",
+            "period": period,
+            **changes,
+        }
+    )
+    pik_cloud.account_data["receipts"].append(receipt)
+    return receipt
+
+
 def _set_tariff(pik_cloud: FakePikCloud, **changes) -> None:
     pik_cloud.account_data["meters"][0]["tariffs"][0].update(changes)
 
@@ -1265,6 +1304,308 @@ async def test_unload_removes_malformed_payment_issue(
     coordinator = mock_config_entry.runtime_data.coordinator
 
     pik_cloud.account_data["payments"][0].pop("amount")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue_id = next(iter(issues))
+
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = ir.async_get(hass)
+    assert (DOMAIN, issue_id) not in registry.issues
+
+
+async def test_malformed_receipt_is_isolated_and_recovers(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """A malformed latest receipt never falls back to an older valid one."""
+    _add_receipt(
+        pik_cloud,
+        "2025-12-01",
+        total=900.0,
+        paid=100.0,
+    )
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    receipt_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_RECEIPT_UNIQUE_ID
+    )
+    ticket_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+    assert hass.states.get(receipt_id).state == "600.0"
+
+    # The newest receipt is broken while other sections keep updating.
+    pik_cloud.account_data["receipts"][0].pop("total")
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    _set_tariff(pik_cloud, value=9.0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(ticket_id).state == "completed"
+    assert hass.states.get(_entity_id(hass, mock_config_entry)).state == "9.0"
+
+    receipt_state = hass.states.get(receipt_id)
+    assert receipt_state is not None
+    assert receipt_state.state == "unavailable"
+    assert RECEIPT_READING_ATTRIBUTES.isdisjoint(receipt_state.attributes)
+
+    receipt_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortLastReceiptSensor
+        ]
+        if entity.account_id == "account-0001"
+    )
+    assert receipt_entity.available is False
+    assert receipt_entity.native_value is None
+    assert receipt_entity.extra_state_attributes == {}
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_receipt"
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert issue.is_fixable is False
+    assert issue.translation_placeholders["receipt"] == "2026-01-01"
+    assert "total" in issue.translation_placeholders["error"]
+    issue_id = issue.issue_id
+
+    english = await translation.async_get_translations(
+        hass, "en", "issues", {"pik_comfort"}
+    )
+    russian = await translation.async_get_translations(
+        hass, "ru", "issues", {"pik_comfort"}
+    )
+    title_key = "component.pik_comfort.issues.malformed_receipt.title"
+    description_key = (
+        "component.pik_comfort.issues.malformed_receipt.description"
+    )
+    assert english[title_key]
+    assert "{receipt}" in english[description_key]
+    assert russian[title_key]
+    assert "{receipt}" in russian[description_key]
+
+    # Repeating the same failure must not duplicate the repair.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert set(_owned_issues(hass, mock_config_entry)) == {issue_id}
+
+    # Recovery clears the repair and restores the newest receipt.
+    pik_cloud.account_data["receipts"][0]["total"] = 1100.0
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert _owned_issues(hass, mock_config_entry) == {}
+    assert hass.states.get(receipt_id).state == "600.0"
+
+
+@pytest.mark.parametrize(
+    ("location", "field", "value", "fragment"),
+    [
+        ("receipt", "charge", "bad", "charge"),
+        ("receipt", "period", "not-a-date", "period"),
+        ("receipt", "paid", True, "paid"),
+        ("receipt", "debt", [], "debt"),
+        ("receipt", "turnover_groups", "not-a-list", "turnover_groups"),
+        ("turnover", "charge", "bad", "charge"),
+        (
+            "turnover",
+            "turnover_balance_records",
+            "not-a-list",
+            "turnover_balance_records",
+        ),
+        ("record", "charge", "bad", "charge"),
+        ("record", "service_name", None, "service_name"),
+    ],
+)
+async def test_invalid_receipt_values_are_isolated(
+    hass, pik_cloud, mock_config_entry, location, field, value, fragment
+) -> None:
+    """Invalid receipt values fail only that receipt before entities use them."""
+    _add_receipt(
+        pik_cloud,
+        "2025-12-01",
+        total=900.0,
+        paid=100.0,
+    )
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    receipt_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_RECEIPT_UNIQUE_ID
+    )
+    ticket_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+
+    receipt = pik_cloud.account_data["receipts"][0]
+    if location == "receipt":
+        receipt[field] = value
+    elif location == "turnover":
+        receipt["turnover_groups"][0][field] = value
+    else:
+        receipt["turnover_groups"][0]["turnover_balance_records"][0][
+            field
+        ] = value
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(ticket_id).state == "completed"
+
+    receipt_state = hass.states.get(receipt_id)
+    assert receipt_state is not None
+    assert receipt_state.state == "unavailable"
+    assert RECEIPT_READING_ATTRIBUTES.isdisjoint(receipt_state.attributes)
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_receipt"
+    assert fragment in issue.translation_placeholders["error"]
+
+
+async def test_malformed_new_receipt_does_not_block_other_updates(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """A bad new receipt is reported without blocking other sections."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    malformed = copy.deepcopy(pik_cloud.account_data["receipts"][0])
+    malformed.update(
+        {
+            "_uid": "receipt-0002",
+            "period": "2026-02-01",
+        }
+    )
+    malformed.pop("total")
+    pik_cloud.account_data["receipts"].append(malformed)
+
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    _set_tariff(pik_cloud, value=9.0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    ticket_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+    assert hass.states.get(ticket_id).state == "completed"
+    assert hass.states.get(_entity_id(hass, mock_config_entry)).state == "9.0"
+
+    receipt_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_RECEIPT_UNIQUE_ID
+    )
+    assert hass.states.get(receipt_id).state == "unavailable"
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_receipt"
+    assert issue.translation_placeholders["receipt"] == "2026-02-01"
+    assert "total" in issue.translation_placeholders["error"]
+
+
+@pytest.mark.parametrize(
+    ("incomplete_value", "placeholder", "fragment"),
+    [
+        ([{"_type": "receipt"}], "item-0", "identity"),
+        ("not-a-list", "receipts", "section"),
+    ],
+)
+async def test_incomplete_receipts_section_keeps_old_data_and_unavailable(
+    hass,
+    pik_cloud,
+    mock_config_entry,
+    incomplete_value,
+    placeholder,
+    fragment,
+) -> None:
+    """An incomplete receipt section keeps old data but hides the last receipt."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+    account = coordinator.api_object.info.accounts[0]
+    old_receipts = list(account.receipts)
+    valid_receipts = copy.deepcopy(pik_cloud.account_data["receipts"])
+
+    receipt_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_RECEIPT_UNIQUE_ID
+    )
+    ticket_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+
+    pik_cloud.account_data["receipts"] = incomplete_value
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(ticket_id).state == "completed"
+
+    # Old receipt objects are retained because the section is not authoritative.
+    assert account.receipts == old_receipts
+    assert account.receipts[0] is old_receipts[0]
+
+    receipt_state = hass.states.get(receipt_id)
+    assert receipt_state is not None
+    assert receipt_state.state == "unavailable"
+    assert RECEIPT_READING_ATTRIBUTES.isdisjoint(receipt_state.attributes)
+
+    receipt_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortLastReceiptSensor
+        ]
+        if entity.account_id == "account-0001"
+    )
+    assert receipt_entity.native_value is None
+    assert receipt_entity.extra_state_attributes == {}
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_receipt"
+    assert issue.translation_placeholders["receipt"] == placeholder
+    assert fragment in issue.translation_placeholders["error"]
+
+    # Repeating the incomplete section keeps the repair and old data.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(_owned_issues(hass, mock_config_entry)) == 1
+    assert account.receipts[0] is old_receipts[0]
+
+    # A complete valid response replaces the old data and restores the entity.
+    pik_cloud.account_data["receipts"] = valid_receipts
+    pik_cloud.account_data["receipts"][0]["paid"] = 400.0
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert _owned_issues(hass, mock_config_entry) == {}
+    assert account.receipts[0] is not old_receipts[0]
+    assert hass.states.get(receipt_id).state == "700.0"
+
+
+async def test_unload_removes_malformed_receipt_issue(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """Unloading the entry cleans up receipt repairs as well."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    pik_cloud.account_data["receipts"][0].pop("total")
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 

@@ -12,6 +12,7 @@ from custom_components.pik_comfort.api import (
     MeterFailure,
     PaymentFailure,
     PikComfortMeter,
+    ReceiptFailure,
     TicketFailure,
 )
 from custom_components.pik_comfort.const import DOMAIN
@@ -21,6 +22,7 @@ UNKNOWN_METER_UNIT_ISSUE: Final = "unknown_meter_unit"
 MALFORMED_METER_ISSUE: Final = "malformed_meter"
 MALFORMED_TICKET_ISSUE: Final = "malformed_ticket"
 MALFORMED_PAYMENT_ISSUE: Final = "malformed_payment"
+MALFORMED_RECEIPT_ISSUE: Final = "malformed_receipt"
 
 
 def _issue_id(
@@ -55,6 +57,13 @@ def malformed_payment_issue_id(
 ) -> str:
     """Return the stable issue id for one failed payment identity."""
     return _issue_id(MALFORMED_PAYMENT_ISSUE, config_entry, key)
+
+
+def malformed_receipt_issue_id(
+    config_entry: PikComfortConfigEntry, key: str
+) -> str:
+    """Return the stable issue id for one failed receipt identity."""
+    return _issue_id(MALFORMED_RECEIPT_ISSUE, config_entry, key)
 
 
 def _owned_issues(
@@ -214,6 +223,47 @@ def async_reconcile_malformed_payment_issues(
 
     for issue in _owned_issues(
         hass, config_entry, MALFORMED_PAYMENT_ISSUE
+    ).values():
+        if issue.issue_id not in expected:
+            ir.async_delete_issue(hass, DOMAIN, issue.issue_id)
+
+
+def async_reconcile_malformed_receipt_issues(
+    hass: HomeAssistant,
+    config_entry: PikComfortConfigEntry,
+    failures: Iterable[ReceiptFailure],
+) -> None:
+    """Keep one bounded warning per receipt that failed to parse.
+
+    Recovery or an authoritative disappearance removes the issue. Repeating a
+    refresh with the same failure reuses the same issue id, so issues do not
+    accumulate.
+    """
+    expected: set[str] = set()
+    for failure in failures:
+        issue_id = malformed_receipt_issue_id(config_entry, failure.key)
+        expected.add(issue_id)
+        receipt = failure.label or (
+            failure.period.isoformat()
+            if failure.period is not None
+            else failure.key
+        )
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            config_entry_id=config_entry.entry_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=MALFORMED_RECEIPT_ISSUE,
+            translation_placeholders={
+                "receipt": receipt,
+                "error": failure.error,
+            },
+        )
+
+    for issue in _owned_issues(
+        hass, config_entry, MALFORMED_RECEIPT_ISSUE
     ).values():
         if issue.issue_id not in expected:
             ir.async_delete_issue(hass, DOMAIN, issue.issue_id)
