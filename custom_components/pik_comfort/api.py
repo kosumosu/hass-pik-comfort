@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import os
 import random
 import string
@@ -95,6 +96,15 @@ MAX_RECEIPT_ERROR_LENGTH: Final = 200
 # session itself keeps its own defaults; only individual requests are bounded.
 API_REQUEST_TIMEOUT: Final = 30
 
+# Transient retry policy for idempotent reads. The overall coordinator polling
+# deadline is intentionally separate from this per-request retry budget.
+API_MAX_ATTEMPTS: Final = 3
+RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
+AUTH_ERROR_CODES: Final = frozenset({"auth_invalid", "authentication_failed"})
+API_RETRY_BASE_DELAY: Final = 1.0
+API_RETRY_MAX_DELAY: Final = 10.0
+API_RETRY_JITTER_RATIO: Final = 0.25
+
 # Raw response bodies are logged only at DEBUG. Users enable DEBUG for this
 # integration with Home Assistant's standard "Enable debug logging" action,
 # which may expose tokens or personal data in the log.
@@ -113,6 +123,36 @@ def _log_response_body(action_title: str, response_data: Any) -> None:
     _LOGGER.debug(
         f"Raw response body while performing {action_title}: {contents}"
     )
+
+
+def _parse_retry_after(value: Optional[str]) -> Optional[float]:
+    """Return a sane numeric Retry-After value in seconds, if present."""
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
+
+
+def _retry_delay(attempt: int, retry_after: Optional[float] = None) -> float:
+    """Return bounded exponential backoff with optional Retry-After."""
+    base = min(
+        API_RETRY_MAX_DELAY,
+        API_RETRY_BASE_DELAY * (2 ** (attempt - 1)),
+    )
+    delay = base + random.uniform(0, base * API_RETRY_JITTER_RATIO)
+    if retry_after is not None:
+        delay = max(delay, retry_after)
+    return min(delay, API_RETRY_MAX_DELAY)
+
+
+async def _sleep_before_retry(delay: float) -> None:
+    """Sleep between attempts; cancellation propagates normally."""
+    await asyncio.sleep(delay)
 
 
 class MeterFailure(NamedTuple):
@@ -494,10 +534,7 @@ def is_auth_error(error: BaseException) -> bool:
         return True
     if isinstance(error, RequestError) and error.status in (401, 403):
         return True
-    if isinstance(error, ServerError) and error.error_code in (
-        "auth_invalid",
-        "authentication_failed",
-    ):
+    if isinstance(error, ServerError) and error.error_code in AUTH_ERROR_CODES:
         return True
     return False
 
@@ -628,88 +665,149 @@ class PikComfortAPI:
             )
         timeout_total = getattr(kwargs["timeout"], "total", None)
 
-        response_status = None
-        response_data = None
-        _LOGGER.debug(
-            f"[{self}] Performing {action_title} ({method} request to: {full_url})"
-        )
-        try:
-            # noinspection PyArgumentList
-            async with self._session.request(method, full_url, **kwargs) as response:
-                response_status = response.status
+        can_retry = method == aiohttp.hdrs.METH_GET
 
-                if response_status in (401, 403):
-                    response_contents = await self._read_body(response)
-                    _LOGGER.error(
-                        f"[{self}] Authentication rejected while performing "
-                        f"{action_title} (status: {response_status})"
-                    )
-                    _log_response_body(action_title, response_contents)
-                    raise PikComfortAuthError(
-                        "Authentication rejected",
-                        response_status,
-                        response_contents,
-                    )
+        for attempt in range(1, API_MAX_ATTEMPTS + 1):
+            response_status = None
+            response_data = None
+            retry_delay = None
 
-                if expected_status is not None and response_status != expected_status:
-                    response_contents = await self._read_body(response)
+            _LOGGER.debug(
+                f"[{self}] Performing {action_title} "
+                f"({method} request to: {full_url})"
+            )
+            try:
+                # noinspection PyArgumentList
+                async with self._session.request(
+                    method, full_url, **kwargs
+                ) as response:
+                    response_status = response.status
 
-                    if (
-                        isinstance(response_contents, dict)
-                        and "code" in response_contents
-                    ):
-                        error_code = response_contents["code"]
-                        error_message = response_contents.get("message")
+                    if response_status in (401, 403):
+                        response_contents = await self._read_body(response)
                         _LOGGER.error(
-                            f"[{self}] Server error while performing "
-                            f"{action_title} (status: {response_status}, "
-                            f"code: {error_code})"
+                            f"[{self}] Authentication rejected while performing "
+                            f"{action_title} (status: {response_status})"
                         )
                         _log_response_body(action_title, response_contents)
-                        raise ServerError(
-                            "Server error",
+                        raise PikComfortAuthError(
+                            "Authentication rejected",
                             response_status,
                             response_contents,
-                            error_code,
-                            error_message,
                         )
 
-                    _LOGGER.error(
-                        f"[{self}] Unexpected response while performing "
-                        f"{action_title} (status: {response_status})"
-                    )
-                    _log_response_body(action_title, response_contents)
-                    raise RequestError(
-                        "Unexpected response",
-                        response_status,
-                        response_contents,
-                    )
+                    if (
+                        expected_status is not None
+                        and response_status != expected_status
+                    ):
+                        response_contents = await self._read_body(response)
+                        error_code = (
+                            response_contents.get("code")
+                            if isinstance(response_contents, dict)
+                            else None
+                        )
+                        is_auth_failure = (
+                            isinstance(error_code, str)
+                            and error_code in AUTH_ERROR_CODES
+                        )
 
-                try:
-                    response_data = await response.json()
-                except (aiohttp.ClientError, ValueError) as error:
+                        if (
+                            can_retry
+                            and attempt < API_MAX_ATTEMPTS
+                            and response_status in RETRYABLE_STATUSES
+                            and not is_auth_failure
+                        ):
+                            retry_after = _parse_retry_after(
+                                response.headers.get("Retry-After")
+                            )
+                            retry_delay = _retry_delay(
+                                attempt, retry_after
+                            )
+                        elif error_code is not None:
+                            error_message = response_contents.get("message")
+                            _LOGGER.error(
+                                f"[{self}] Server error while performing "
+                                f"{action_title} (status: {response_status}, "
+                                f"code: {error_code})"
+                            )
+                            _log_response_body(action_title, response_contents)
+                            raise ServerError(
+                                "Server error",
+                                response_status,
+                                response_contents,
+                                error_code,
+                                error_message,
+                            )
+                        else:
+                            _LOGGER.error(
+                                f"[{self}] Unexpected response while performing "
+                                f"{action_title} (status: {response_status})"
+                            )
+                            _log_response_body(action_title, response_contents)
+                            raise RequestError(
+                                "Unexpected response",
+                                response_status,
+                                response_contents,
+                            )
+
+                    if retry_delay is None:
+                        try:
+                            response_data = await response.json()
+                        except (aiohttp.ClientError, ValueError) as error:
+                            _LOGGER.error(
+                                f"[{self}] Invalid response body while performing "
+                                f"{action_title} (status: {response_status}): {error}"
+                            )
+                            raise RequestError(
+                                "Invalid response body", response_status, None
+                            ) from error
+
+            except asyncio.TimeoutError as error:
+                if can_retry and attempt < API_MAX_ATTEMPTS:
+                    retry_delay = _retry_delay(attempt)
+                else:
                     _LOGGER.error(
-                        f"[{self}] Invalid response body while performing "
-                        f"{action_title} (status: {response_status}): {error}"
+                        f"[{self}] Timeout performing {action_title} "
+                        f"(total timeout: {timeout_total})"
                     )
                     raise RequestError(
-                        "Invalid response body", response_status, None
+                        "Timeout error", None, None
                     ) from error
 
-        except aiohttp.ClientError as error:
-            _LOGGER.error(f"[{self}] Error performing {action_title}: {error}")
-            raise RequestError("Client error", response_status, response_data)
+            except aiohttp.ClientConnectionError as error:
+                if can_retry and attempt < API_MAX_ATTEMPTS:
+                    retry_delay = _retry_delay(attempt)
+                else:
+                    _LOGGER.error(
+                        f"[{self}] Error performing {action_title}: {error}"
+                    )
+                    raise RequestError(
+                        "Client error", response_status, response_data
+                    ) from error
 
-        except asyncio.TimeoutError:
-            _LOGGER.error(
-                f"[{self}] Timeout performing {action_title} "
-                f"(total timeout: {timeout_total})"
-            )
-            raise RequestError("Timeout error", None, None)
+            except aiohttp.ClientError as error:
+                _LOGGER.error(
+                    f"[{self}] Error performing {action_title}: {error}"
+                )
+                raise RequestError(
+                    "Client error", response_status, response_data
+                ) from error
 
-        _log_response_body(action_title, response_data)
+            if retry_delay is not None:
+                _LOGGER.debug(
+                    f"[{self}] Retrying {action_title} after attempt "
+                    f"{attempt}/{API_MAX_ATTEMPTS} in {retry_delay:.2f}s"
+                )
+                await _sleep_before_retry(retry_delay)
+                continue
 
-        return response_data
+            _log_response_body(action_title, response_data)
+
+            return response_data
+
+        raise RequestError(
+            "Retry attempts exhausted", response_status, response_data
+        )
 
     async def async_authenticate(self, password: str, ttl: Optional[int] = None) -> None:
         if self.username is None:

@@ -17,6 +17,7 @@ from homeassistant.const import CONF_TOKEN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.pik_comfort import api as api_module
 from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.const import (
     CONF_DEVICE_NAME,
@@ -60,6 +61,16 @@ def pytest_collection_modifyitems(
             item.add_marker(pytest.mark.skip(reason="requires --pik-cloud=real"))
         elif mode == "real" and item.get_closest_marker("fake_cloud"):
             item.add_marker(pytest.mark.skip(reason="requires --pik-cloud=fake"))
+
+
+@pytest.fixture(autouse=True)
+def fast_api_retry_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never sleep for real between transient API retries in tests."""
+    async def _no_sleep(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(api_module, "_sleep_before_retry", _no_sleep)
+    monkeypatch.setattr(api_module.random, "uniform", lambda low, high: 0.0)
 
 
 @dataclass

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 import aiohttp
 import pytest
 
+from custom_components.pik_comfort import api as api_module
 from custom_components.pik_comfort.api import (
     PikComfortAPI,
     PikComfortAuthError,
@@ -34,6 +36,85 @@ def _capture_request_kwargs(monkeypatch, session) -> dict:
 
     monkeypatch.setattr(session, "request", recording_request)
     return captured
+
+
+class _StubResponse:
+    """Minimal aiohttp response used by deterministic retry tests."""
+
+    def __init__(
+        self,
+        status: int = 200,
+        payload=None,
+        headers: dict | None = None,
+        json_error: BaseException | None = None,
+    ) -> None:
+        self.status = status
+        self.payload = payload
+        self.headers = headers or {}
+        self.json_error = json_error
+
+    async def json(self):
+        if self.json_error is not None:
+            raise self.json_error
+        return self.payload
+
+    async def text(self) -> str:
+        if isinstance(self.payload, str):
+            return self.payload
+        return "" if self.payload is None else str(self.payload)
+
+
+class _StubRequest:
+    """Async context manager that either returns a response or raises."""
+
+    def __init__(self, outcome) -> None:
+        self.outcome = outcome
+
+    async def __aenter__(self):
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome
+
+    async def __aexit__(self, exc_type, exc, traceback) -> bool:
+        return False
+
+
+class _StubSession:
+    """Controlled session that records calls and replays outcomes."""
+
+    def __init__(self, outcomes) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[tuple[str, str, dict]] = []
+        self.timeout = aiohttp.ClientTimeout(total=300)
+
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        if not self.outcomes:
+            raise AssertionError("unexpected extra request")
+        return _StubRequest(self.outcomes.pop(0))
+
+
+def _stub_api(session: _StubSession) -> PikComfortAPI:
+    """Return an API client backed by a controlled session."""
+    return PikComfortAPI(
+        username=FakePikCloud.PHONE,
+        token=FakePikCloud.TOKEN,
+        device_name=FakePikCloud.DEVICE_NAME,
+        session=session,
+    )
+
+
+@pytest.fixture
+def retry_delays(monkeypatch) -> list[float]:
+    """Capture retry delays and remove jitter for deterministic assertions."""
+    delays: list[float] = []
+
+    async def _record_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr(api_module, "_sleep_before_retry", _record_sleep)
+    monkeypatch.setattr(api_module.random, "uniform", lambda low, high: 0.0)
+    return delays
 
 
 @pytest.fixture
@@ -248,6 +329,218 @@ async def test_explicit_request_timeout_is_preserved(
 
     assert captured["timeout"] is explicit_timeout
     assert explicit_timeout.total == 7
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+async def test_get_retries_retryable_statuses(
+    status: int, retry_delays
+) -> None:
+    """A retryable read status is retried once before succeeding."""
+    session = _StubSession(
+        [
+            _StubResponse(status, {"code": "transient"}),
+            _StubResponse(200, {"ok": True}),
+        ]
+    )
+    api_object = _stub_api(session)
+
+    assert await api_object.async_request("/dashboard") == {"ok": True}
+    assert len(session.calls) == 2
+    assert len(retry_delays) == 1
+
+
+async def test_get_retries_500_twice_then_succeeds(retry_delays) -> None:
+    """Two transient failures consume exactly three total attempts."""
+    session = _StubSession(
+        [
+            _StubResponse(500, {"code": "server_error"}),
+            _StubResponse(500, {"code": "server_error"}),
+            _StubResponse(200, {"ok": True}),
+        ]
+    )
+    api_object = _stub_api(session)
+
+    assert await api_object.async_request("/dashboard") == {"ok": True}
+    assert len(session.calls) == 3
+    assert retry_delays == [1.0, 2.0]
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "expected_delay"),
+    [("2", 2.0), ("60", 10.0), ("not-a-number", 1.0)],
+)
+async def test_get_429_honors_retry_after(
+    retry_delays, retry_after: str, expected_delay: float
+) -> None:
+    """A numeric Retry-After controls the delay and is capped."""
+    session = _StubSession(
+        [
+            _StubResponse(
+                429,
+                {"code": "rate_limited"},
+                headers={"Retry-After": retry_after},
+            ),
+            _StubResponse(200, {"ok": True}),
+        ]
+    )
+    api_object = _stub_api(session)
+
+    assert await api_object.async_request("/dashboard") == {"ok": True}
+    assert retry_delays == [expected_delay]
+
+
+async def test_get_retries_connection_and_timeout_errors(
+    retry_delays,
+) -> None:
+    """Connection errors and per-attempt timeouts are retried."""
+    session = _StubSession(
+        [
+            aiohttp.ClientConnectionError("connection dropped"),
+            asyncio.TimeoutError(),
+            _StubResponse(200, {"ok": True}),
+        ]
+    )
+    api_object = _stub_api(session)
+
+    assert await api_object.async_request("/dashboard") == {"ok": True}
+    assert len(session.calls) == 3
+    assert retry_delays == [1.0, 2.0]
+
+
+async def test_get_stops_after_three_attempts(retry_delays) -> None:
+    """A permanent transient failure ends after three total attempts."""
+    session = _StubSession(
+        [
+            _StubResponse(500, {"code": "server_error"})
+            for _ in range(3)
+        ]
+    )
+    api_object = _stub_api(session)
+
+    with pytest.raises(ServerError) as exc_info:
+        await api_object.async_request("/dashboard")
+
+    assert exc_info.value.status == 500
+    assert exc_info.value.error_code == "server_error"
+    assert len(session.calls) == 3
+    assert retry_delays == [1.0, 2.0]
+
+
+async def test_post_is_not_retried(retry_delays) -> None:
+    """POST requests are never retried, even for a retryable status."""
+    session = _StubSession(
+        [_StubResponse(500, {"code": "server_error"})]
+    )
+    api_object = _stub_api(session)
+
+    with pytest.raises(ServerError):
+        await api_object.async_request(
+            "/tickets", method="POST", json={"description": "hello"}
+        )
+
+    assert len(session.calls) == 1
+    assert retry_delays == []
+
+
+async def test_401_is_not_retried(retry_delays) -> None:
+    """Authentication rejection happens exactly once."""
+    session = _StubSession(
+        [_StubResponse(401, {"code": "authentication_failed"})]
+    )
+    api_object = _stub_api(session)
+
+    with pytest.raises(PikComfortAuthError):
+        await api_object.async_request("/dashboard")
+
+    assert len(session.calls) == 1
+    assert retry_delays == []
+
+
+async def test_auth_error_payload_is_not_retried(retry_delays) -> None:
+    """A retryable status carrying an auth code is still not retried."""
+    session = _StubSession(
+        [_StubResponse(500, {"code": "authentication_failed"})]
+    )
+    api_object = _stub_api(session)
+
+    with pytest.raises(ServerError):
+        await api_object.async_request("/dashboard")
+
+    assert len(session.calls) == 1
+    assert retry_delays == []
+
+
+async def test_non_retryable_4xx_is_not_retried(retry_delays) -> None:
+    """Validation and other 4xx errors are not transient."""
+    session = _StubSession(
+        [_StubResponse(422, {"code": "validation_error"})]
+    )
+    api_object = _stub_api(session)
+
+    with pytest.raises(ServerError):
+        await api_object.async_request("/dashboard")
+
+    assert len(session.calls) == 1
+    assert retry_delays == []
+
+
+async def test_invalid_json_success_is_not_retried(retry_delays) -> None:
+    """A successful status with an invalid body is a final request error."""
+    session = _StubSession(
+        [_StubResponse(200, json_error=ValueError("invalid json"))]
+    )
+    api_object = _stub_api(session)
+
+    with pytest.raises(RequestError) as exc_info:
+        await api_object.async_request("/dashboard")
+
+    assert exc_info.value.status == 200
+    assert len(session.calls) == 1
+    assert retry_delays == []
+
+
+async def test_connection_failure_is_chained_after_three_attempts(
+    retry_delays,
+) -> None:
+    """Final transport failures keep the underlying cause."""
+    session = _StubSession(
+        [aiohttp.ClientConnectionError("connection dropped") for _ in range(3)]
+    )
+    api_object = _stub_api(session)
+
+    with pytest.raises(RequestError) as exc_info:
+        await api_object.async_request("/dashboard")
+
+    assert isinstance(
+        exc_info.value.__cause__, aiohttp.ClientConnectionError
+    )
+    assert len(session.calls) == 3
+    assert retry_delays == [1.0, 2.0]
+
+
+async def test_retry_error_logs_do_not_include_payload(
+    retry_delays, caplog
+) -> None:
+    """Retries keep ERROR logs free of response payloads."""
+    caplog.set_level(logging.ERROR)
+    payload_sentinel = "retry-error-payload-sentinel-1c2d"
+    session = _StubSession(
+        [
+            _StubResponse(
+                500,
+                {"code": "server_error", "message": payload_sentinel},
+            )
+            for _ in range(3)
+        ]
+    )
+    api_object = _stub_api(session)
+
+    with pytest.raises(ServerError):
+        await api_object.async_request("/dashboard")
+
+    assert len(session.calls) == 3
+    assert payload_sentinel not in caplog.text
+    assert "server_error" in caplog.text
 
 
 def test_is_auth_error():
