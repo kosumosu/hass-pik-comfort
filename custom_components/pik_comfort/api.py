@@ -403,6 +403,14 @@ def receipt_failure_key(receipt_type: str, period: date) -> str:
     return f"{receipt_type}:{period.isoformat()}"
 
 
+def _parse_cloud_datetime(value: str) -> datetime:
+    """Parse a cloud timestamp, treating an offset-less value as Moscow time."""
+    timestamp = datetime.fromisoformat(value)
+    if timestamp.tzinfo is None:
+        return MOSCOW_TIMEZONE.localize(timestamp)
+    return timestamp
+
+
 def _prepare_receipt_period(period_value: Any) -> date:
     """Parse a receipt period or raise a field-specific error."""
     if not isinstance(period_value, str) or not period_value:
@@ -1287,7 +1295,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
             if json_data.get("last_turnover_date")
             else None
         )
-        linked_at = datetime.fromisoformat(json_data["linked_at"])
+        linked_at = _parse_cloud_datetime(json_data["linked_at"])
 
         return last_readings_date, last_turnover_date, linked_at
 
@@ -1954,7 +1962,7 @@ class PikComfortTicket(_BaseIdentifiableModel):
             json_data: Mapping[str, Any]
     ) -> Tuple[datetime, datetime, datetime]:
         try:
-            last_status_changed = datetime.fromisoformat(
+            last_status_changed = _parse_cloud_datetime(
                 json_data["last_status_changed"]
             )
         except ValueError as error:
@@ -1962,11 +1970,11 @@ class PikComfortTicket(_BaseIdentifiableModel):
                 "last_status_changed must be an ISO datetime"
             ) from error
         try:
-            created = datetime.fromisoformat(json_data["created"])
+            created = _parse_cloud_datetime(json_data["created"])
         except ValueError as error:
             raise ValueError("created must be an ISO datetime") from error
         try:
-            updated = datetime.fromisoformat(json_data["updated"])
+            updated = _parse_cloud_datetime(json_data["updated"])
         except ValueError as error:
             raise ValueError("updated must be an ISO datetime") from error
 
@@ -2134,7 +2142,7 @@ class PikComfortAttachmentImage(_BaseModel):
 
     @classmethod
     async def create_from_json(cls, json_data: Mapping[str, Any], api_object: PikComfortAPI):
-        created = datetime.fromisoformat(json_data["created"])
+        created = _parse_cloud_datetime(json_data["created"])
         tags = tuple(json_data["tags"])
 
         return cls(
@@ -2153,7 +2161,7 @@ class PikComfortAttachmentImage(_BaseModel):
         assert self.id == json_data["uid"], "UID does not match"
 
         tags = tuple(json_data["tags"])
-        created = datetime.fromisoformat(json_data["created"])
+        created = _parse_cloud_datetime(json_data["created"])
 
         self.created = created
         self.name = json_data["name"]
@@ -2789,12 +2797,12 @@ class Tariff(_BaseModel):
             json_data: Mapping[str, Any]
     ) -> Tuple[Optional[datetime], Optional[datetime]]:
         user_value_created = (
-            datetime.fromisoformat(json_data["user_value_created"])
+            _parse_cloud_datetime(json_data["user_value_created"])
             if json_data.get("user_value_created")
             else None
         )
         user_value_updated = (
-            datetime.fromisoformat(json_data["user_value_updated"])
+            _parse_cloud_datetime(json_data["user_value_updated"])
             if json_data.get("user_value_updated")
             else None
         )
@@ -2892,7 +2900,7 @@ class PikComfortPayment(_BaseIdentifiableModel):
         )
 
         try:
-            timestamp = datetime.fromisoformat(json_data["payment_date"])
+            timestamp = _parse_cloud_datetime(json_data["payment_date"])
         except ValueError as error:
             raise ValueError(
                 "payment_date must be an ISO datetime"
@@ -3008,7 +3016,7 @@ class PikComfortPayment(_BaseIdentifiableModel):
         assert self.id == json_data["_uid"], "UID does not match"
         assert self.type == json_data["_type"], "type does not match"
 
-        timestamp = datetime.fromisoformat(json_data["payment_date"])
+        timestamp = _parse_cloud_datetime(json_data["payment_date"])
 
         await self.source_details.update_from_json(json_data["payment_point_details"])
 
@@ -3166,8 +3174,8 @@ class TicketClassifier(_BaseIdentifiableModel):
 
     @classmethod
     async def create_from_json(cls, json_data: Mapping[str, Any], api_object: PikComfortAPI):
-        created_at = datetime.fromisoformat(json_data["created"])
-        updated_at = datetime.fromisoformat(json_data["updated"])
+        created_at = _parse_cloud_datetime(json_data["created"])
+        updated_at = _parse_cloud_datetime(json_data["updated"])
         id_ = json_data["_uid"]
         parent_id = json_data.get("parent")
         if parent_id == id_:
@@ -3190,8 +3198,8 @@ class TicketClassifier(_BaseIdentifiableModel):
         assert self.id == id_, "UID does not match"
         assert self.type == json_data["_type"], "type does not match"
 
-        created_at = datetime.fromisoformat(json_data["created"])
-        updated_at = datetime.fromisoformat(json_data["updated"])
+        created_at = _parse_cloud_datetime(json_data["created"])
+        updated_at = _parse_cloud_datetime(json_data["updated"])
 
         parent_id = json_data.get("parent")
         if parent_id == id_:
