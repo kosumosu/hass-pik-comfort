@@ -65,7 +65,6 @@ async def async_process_update(
     old_ticket_entities = list(ticket_entities)
 
     tariff_entities = entities.get(PikComfortMeterTariffSensor, [])
-    old_tariff_entities = list(tariff_entities)
 
     info = api_object.info
     if info is None:
@@ -140,7 +139,6 @@ async def async_process_update(
                 for entity in tariff_entities:
                     if (entity.meter_id, entity.tariff_type) == tariff_key:
                         existing_entity = entity
-                        old_tariff_entities.remove(existing_entity)
                         break
                 if existing_entity is None:
                     new_entities.append(
@@ -172,7 +170,6 @@ async def async_process_update(
             old_ticket_entities,
             old_last_payment_entities,
             old_last_receipt_entities,
-            old_tariff_entities,
         ),
     )
 

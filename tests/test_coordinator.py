@@ -167,7 +167,6 @@ async def test_refresh_tolerates_missing_account_number(
     ("entity_class", "payload_key"),
     [
         pytest.param(PikComfortTicketSensor, "tickets", id="sensor-ticket"),
-        pytest.param(PikComfortMeterSensor, "meters", id="binary-sensor-meter"),
     ],
 )
 async def test_entity_removal_failure_marks_update_failed(

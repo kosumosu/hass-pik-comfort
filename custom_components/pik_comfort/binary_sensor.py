@@ -74,7 +74,6 @@ async def async_process_update(
     new_entities = []
 
     meter_entities = entities.get(PikComfortMeterSensor, [])
-    old_meter_entities = list(meter_entities)
 
     info = api_object.info
     if info is None:
@@ -95,7 +94,6 @@ async def async_process_update(
             for entity in meter_entities:
                 if (entity.meter_type, entity.meter_id) == meter_key:
                     existing_entity = entity
-                    old_meter_entities.remove(existing_entity)
                     break
 
             if existing_entity is None:
@@ -103,9 +101,7 @@ async def async_process_update(
                     PikComfortMeterSensor(config_entry, *account_key, *meter_key)
                 )
 
-    await async_apply_entity_changes(
-        hass, platform, new_entities, old_meter_entities
-    )
+    await async_apply_entity_changes(hass, platform, new_entities, [])
 
 
 async def _async_process_update(

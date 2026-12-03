@@ -380,10 +380,6 @@ async def test_unknown_unit_hides_readings_and_reports_issue(
     assert state.attributes["unit_of_measurement"] == "m³"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="meters missing from a successful snapshot are still auto-removed",
-)
 async def test_unknown_unit_issue_is_removed_when_meter_disappears(
     hass, pik_cloud, mock_config_entry
 ) -> None:
