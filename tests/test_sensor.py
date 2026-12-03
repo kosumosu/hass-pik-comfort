@@ -106,6 +106,43 @@ TICKET_READING_ATTRIBUTES = {
     "account_number",
 }
 
+LAST_PAYMENT_UNIQUE_ID = (
+    f"{FakePikCloud.PHONE}__last_payment__account__account-0001"
+)
+
+PAYMENT_READING_ATTRIBUTES = {
+    "amount",
+    "status_id",
+    "check_url",
+    "bank_id",
+    "timestamp",
+    "payment_type",
+    "source_name",
+    "id",
+    "type",
+    "account_id",
+    "account_type",
+    "account_number",
+}
+
+
+def _add_payment(
+    pik_cloud: FakePikCloud,
+    payment_id: str,
+    payment_date: str,
+    status: int = 2,
+) -> dict:
+    payment = copy.deepcopy(pik_cloud.account_data["payments"][0])
+    payment.update(
+        {
+            "_uid": payment_id,
+            "payment_date": payment_date,
+            "status": status,
+        }
+    )
+    pik_cloud.account_data["payments"].append(payment)
+    return payment
+
 
 def _set_tariff(pik_cloud: FakePikCloud, **changes) -> None:
     pik_cloud.account_data["meters"][0]["tariffs"][0].update(changes)
@@ -949,6 +986,285 @@ async def test_unload_removes_malformed_ticket_issue(
     coordinator = mock_config_entry.runtime_data.coordinator
 
     pik_cloud.account_data["tickets"][0].pop("number")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue_id = next(iter(issues))
+
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = ir.async_get(hass)
+    assert (DOMAIN, issue_id) not in registry.issues
+
+
+async def test_malformed_payment_is_isolated_and_recovers(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """A malformed latest payment never falls back to an older valid one."""
+    _add_payment(
+        pik_cloud,
+        "payment-0002",
+        "2026-01-09T10:00:00+03:00",
+        status=3,
+    )
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    payment_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_PAYMENT_UNIQUE_ID
+    )
+    ticket_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+    assert hass.states.get(payment_id).state == "accepted"
+
+    # The newest payment is broken while another section keeps updating.
+    pik_cloud.account_data["payments"][0].pop("amount")
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(ticket_id).state == "completed"
+
+    payment_state = hass.states.get(payment_id)
+    assert payment_state is not None
+    assert payment_state.state == "unavailable"
+    assert PAYMENT_READING_ATTRIBUTES.isdisjoint(payment_state.attributes)
+
+    payment_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortLastPaymentSensor
+        ]
+        if entity.account_id == "account-0001"
+    )
+    assert payment_entity.available is False
+    assert payment_entity.native_value is None
+    assert payment_entity.extra_state_attributes == {}
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_payment"
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert issue.is_fixable is False
+    assert issue.translation_placeholders["payment"] == "payment-0001"
+    assert "amount" in issue.translation_placeholders["error"]
+    issue_id = issue.issue_id
+
+    english = await translation.async_get_translations(
+        hass, "en", "issues", {"pik_comfort"}
+    )
+    russian = await translation.async_get_translations(
+        hass, "ru", "issues", {"pik_comfort"}
+    )
+    title_key = "component.pik_comfort.issues.malformed_payment.title"
+    description_key = (
+        "component.pik_comfort.issues.malformed_payment.description"
+    )
+    assert english[title_key]
+    assert "{payment}" in english[description_key]
+    assert russian[title_key]
+    assert "{payment}" in russian[description_key]
+
+    # Repeating the same failure must not duplicate the repair.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert set(_owned_issues(hass, mock_config_entry)) == {issue_id}
+
+    # Recovery clears the repair and restores the newest payment.
+    pik_cloud.account_data["payments"][0]["amount"] = 500.0
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert _owned_issues(hass, mock_config_entry) == {}
+    payment_state = hass.states.get(payment_id)
+    assert payment_state.state == "accepted"
+    assert payment_state.attributes["amount"] == 500.0
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "fragment"),
+    [
+        ("amount", "bad", "amount"),
+        ("status", True, "status"),
+        ("payment_date", "not-a-date", "payment_date"),
+        ("payment_date", "2026-01-10T10:00:00", "timezone"),
+        ("check_url", [], "check_url"),
+        ("bank_id", None, "bank_id"),
+        ("payment_type", True, "payment_type"),
+        ("payment_point", None, "payment_point"),
+        ("payment_point_details", {}, "icon_name"),
+    ],
+)
+async def test_invalid_payment_values_are_isolated(
+    hass, pik_cloud, mock_config_entry, field, value, fragment
+) -> None:
+    """Invalid payment values fail only that payment before entities use them."""
+    _add_payment(
+        pik_cloud,
+        "payment-0002",
+        "2026-01-09T10:00:00+03:00",
+        status=3,
+    )
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    payment_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_PAYMENT_UNIQUE_ID
+    )
+    ticket_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+
+    pik_cloud.account_data["payments"][0][field] = value
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(ticket_id).state == "completed"
+
+    payment_state = hass.states.get(payment_id)
+    assert payment_state is not None
+    assert payment_state.state == "unavailable"
+    assert PAYMENT_READING_ATTRIBUTES.isdisjoint(payment_state.attributes)
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_payment"
+    assert issue.translation_placeholders["payment"] == "payment-0001"
+    assert fragment in issue.translation_placeholders["error"]
+
+
+async def test_malformed_new_payment_does_not_block_other_updates(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """A bad new payment is reported without blocking other sections."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    malformed = copy.deepcopy(pik_cloud.account_data["payments"][0])
+    malformed.update(
+        {
+            "_uid": "payment-0002",
+            "payment_date": "2026-01-11T10:00:00+03:00",
+        }
+    )
+    malformed.pop("payment_date")
+    pik_cloud.account_data["payments"].append(malformed)
+
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    _set_tariff(pik_cloud, value=9.0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    ticket_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+    assert hass.states.get(ticket_id).state == "completed"
+    assert hass.states.get(_entity_id(hass, mock_config_entry)).state == "9.0"
+
+    payment_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_PAYMENT_UNIQUE_ID
+    )
+    assert hass.states.get(payment_id).state == "unavailable"
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_payment"
+    assert issue.translation_placeholders["payment"] == "payment-0002"
+    assert "payment_date" in issue.translation_placeholders["error"]
+
+
+async def test_incomplete_payments_section_keeps_old_data_and_unavailable(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """An unidentified payment keeps old data but hides the last payment."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+    account = coordinator.api_object.info.accounts[0]
+    old_payments = list(account.payments)
+    valid_payments = copy.deepcopy(pik_cloud.account_data["payments"])
+
+    payment_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_PAYMENT_UNIQUE_ID
+    )
+    ticket_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+
+    # No usable identity: the item cannot be reconciled or deleted safely.
+    pik_cloud.account_data["payments"] = [{"_type": "payment"}]
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(ticket_id).state == "completed"
+
+    # Old payment objects are retained because the section is not authoritative.
+    assert account.payments == old_payments
+    assert account.payments[0] is old_payments[0]
+
+    payment_state = hass.states.get(payment_id)
+    assert payment_state is not None
+    assert payment_state.state == "unavailable"
+    assert PAYMENT_READING_ATTRIBUTES.isdisjoint(payment_state.attributes)
+
+    payment_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortLastPaymentSensor
+        ]
+        if entity.account_id == "account-0001"
+    )
+    assert payment_entity.native_value is None
+    assert payment_entity.extra_state_attributes == {}
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_payment"
+    assert issue.translation_placeholders["payment"] == "item-0"
+    assert "identity" in issue.translation_placeholders["error"]
+
+    # Repeating the incomplete section keeps the repair and old data.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(_owned_issues(hass, mock_config_entry)) == 1
+    assert account.payments[0] is old_payments[0]
+
+    # A complete valid response replaces the old data and restores the entity.
+    pik_cloud.account_data["payments"] = valid_payments
+    pik_cloud.account_data["payments"][0]["status"] = 3
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert _owned_issues(hass, mock_config_entry) == {}
+    assert account.payments[0] is not old_payments[0]
+    assert hass.states.get(payment_id).state == "declined"
+
+
+async def test_unload_removes_malformed_payment_issue(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """Unloading the entry cleans up payment repairs as well."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    pik_cloud.account_data["payments"][0].pop("amount")
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 

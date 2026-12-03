@@ -67,6 +67,18 @@ UNCONFIRMED_TICKET_ERROR: Final = (
     "ticket could not be confirmed in an incomplete response"
 )
 
+# A payment is parsed as one atomic unit, including its nested payment point
+# details. Programming errors are intentionally not swallowed here either.
+PAYMENT_PARSE_ERRORS: Final = (
+    KeyError,
+    TypeError,
+    ValueError,
+    AssertionError,
+    IndexError,
+)
+
+MAX_PAYMENT_ERROR_LENGTH: Final = 200
+
 
 class MeterFailure(NamedTuple):
     """Structured failure metadata for one meter in a dashboard snapshot."""
@@ -199,6 +211,93 @@ def _ticket_identity_failure(
         ticket_type=None,
         error=error,
         label=label,
+    )
+
+
+class PaymentFailure(NamedTuple):
+    """Structured failure metadata for one payment in a dashboard snapshot."""
+
+    key: str
+    payment_id: Optional[str]
+    payment_type: Optional[str]
+    error: str
+    label: Optional[str] = None
+
+
+def _unidentified_payment_key(
+    account_type: str, account_id: str, index: int
+) -> str:
+    """Return a bounded account-scoped key for an unidentifiable payment."""
+    return f"unidentified:{account_type}:{account_id}:{index}"
+
+
+def payment_failure_key(payment_type: str, payment_id: str) -> str:
+    """Return the stable key that identifies one payment across refreshes."""
+    return f"{payment_type}:{payment_id}"
+
+
+def _payment_identity(item_data: Any) -> Optional[Tuple[str, str]]:
+    """Return ``(payment_id, payment_type)`` when an item can be reconciled."""
+    if not isinstance(item_data, Mapping):
+        return None
+
+    payment_id = item_data.get("_uid")
+    payment_type = item_data.get("_type")
+    if not isinstance(payment_id, str) or not payment_id:
+        return None
+    if not isinstance(payment_type, str) or not payment_type:
+        return None
+
+    return payment_id, payment_type
+
+
+def _format_payment_error(error: BaseException) -> str:
+    """Describe a parse error without embedding unbounded payload content."""
+    if isinstance(error, KeyError) and error.args:
+        message = f"missing required field {error.args[0]!r}"
+    elif isinstance(error, AssertionError):
+        message = f"invalid payment data: {error}"
+    else:
+        message = f"{type(error).__name__}: {error}"
+    return message[:MAX_PAYMENT_ERROR_LENGTH]
+
+
+def _payment_identity_failure(
+    index: int, item_data: Any, account_type: str, account_id: str
+) -> PaymentFailure:
+    """Build a bounded failure record for a payment without usable identity."""
+    key = _unidentified_payment_key(account_type, account_id, index)
+    label = f"item-{index}"
+    if not isinstance(item_data, Mapping):
+        error = f"payment item {index} is not an object"
+    else:
+        missing = [
+            field
+            for field in ("_uid", "_type")
+            if not isinstance(item_data.get(field), str)
+            or not item_data.get(field)
+        ]
+        error = "missing required identity: " + ", ".join(missing)
+
+    return PaymentFailure(
+        key=key,
+        payment_id=None,
+        payment_type=None,
+        error=error,
+        label=label,
+    )
+
+
+def _payment_section_failure(
+    account_type: str, account_id: str
+) -> PaymentFailure:
+    """Build a bounded failure record for a non-list payments section."""
+    return PaymentFailure(
+        key=f"section:{account_type}:{account_id}",
+        payment_id=None,
+        payment_type=None,
+        error="payments section is not a list",
+        label="payments",
     )
 
 
@@ -818,6 +917,8 @@ class PikComfortAccount(_BaseIdentifiableModel):
     insurance: Optional[Mapping[str, Any]] = attr.ib(default=None)
     meter_failures: Dict[str, MeterFailure] = attr.ib(factory=dict)
     ticket_failures: Dict[str, TicketFailure] = attr.ib(factory=dict)
+    payment_failures: Dict[str, PaymentFailure] = attr.ib(factory=dict)
+    payment_section_complete: bool = attr.ib(default=True)
 
     def meter_failure(
         self, meter_type: str, meter_id: str
@@ -833,8 +934,24 @@ class PikComfortAccount(_BaseIdentifiableModel):
             ticket_failure_key(ticket_type, ticket_id)
         )
 
+    def payment_failure(
+        self, payment_type: str, payment_id: str
+    ) -> Optional[PaymentFailure]:
+        """Return the failure recorded for a payment in the latest snapshot."""
+        return self.payment_failures.get(
+            payment_failure_key(payment_type, payment_id)
+        )
+
+    @property
+    def payments_are_authoritative(self) -> bool:
+        """Return whether the current payment data may be treated as latest."""
+        return self.payment_section_complete and not self.payment_failures
+
     @property
     def last_payment(self) -> Optional["PikComfortPayment"]:
+        if not self.payments_are_authoritative:
+            return None
+
         try:
             # noinspection PyUnresolvedReferences
             return next(
@@ -916,8 +1033,15 @@ class PikComfortAccount(_BaseIdentifiableModel):
                 json_data["_uid"],
             )
         )
-        payments = await PikComfortPayment.create_from_json_list(
-            json_data["payments"], api_object
+        (
+            payments,
+            payment_failures,
+            payment_section_complete,
+        ) = await PikComfortPayment.create_from_json_list_resilient(
+            json_data.get("payments"),
+            api_object,
+            json_data["_type"],
+            json_data["_uid"],
         )
         notifications, insurance = _prepare_account_sections(json_data)
 
@@ -967,6 +1091,8 @@ class PikComfortAccount(_BaseIdentifiableModel):
             insurance=insurance,
             meter_failures=meter_failures,
             ticket_failures=ticket_failures,
+            payment_failures=payment_failures,
+            payment_section_complete=payment_section_complete,
         )
 
     async def _async_update_meters(
@@ -1125,6 +1251,85 @@ class PikComfortAccount(_BaseIdentifiableModel):
         self.tickets = candidates
         self.ticket_failures = failures
 
+    async def _async_update_payments(
+        self, json_data_list: Iterable[Mapping[str, Any]]
+    ) -> None:
+        """Rebuild payments atomically, isolating a malformed payment item."""
+        existing_by_key: Dict[Tuple[str, str], PikComfortPayment] = {
+            (payment.type, payment.id): payment
+            for payment in self.payments
+        }
+        candidates: List[PikComfortPayment] = []
+        failures: Dict[str, PaymentFailure] = {}
+        previous_failures = self.payment_failures
+        matched: Set[Tuple[str, str]] = set()
+        seen_keys: Set[str] = set()
+        section_is_complete = True
+
+        if not isinstance(json_data_list, list):
+            section_is_complete = False
+            failure = _payment_section_failure(self.type, self.id)
+            failures[failure.key] = failure
+            json_data_list = []
+
+        for index, item_data in enumerate(json_data_list):
+            # Track the item position as well as its identity so a previous
+            # unidentified failure is cleared when that item becomes readable.
+            seen_keys.add(_unidentified_payment_key(self.type, self.id, index))
+            identity = _payment_identity(item_data)
+            if identity is None:
+                section_is_complete = False
+                failure = _payment_identity_failure(
+                    index, item_data, self.type, self.id
+                )
+                failures[failure.key] = failure
+                continue
+
+            payment_id, payment_type = identity
+            identity_key = (payment_type, payment_id)
+            key = payment_failure_key(payment_type, payment_id)
+            seen_keys.add(key)
+            existing = existing_by_key.get(identity_key)
+
+            try:
+                # Build a fresh candidate instead of mutating the old object,
+                # so a partial failure cannot leave mixed old/new data.
+                candidate = await PikComfortPayment.create_from_json(
+                    item_data, self.api
+                )
+            except PAYMENT_PARSE_ERRORS as error:
+                section_is_complete = False
+                failures[key] = PaymentFailure(
+                    key=key,
+                    payment_id=payment_id,
+                    payment_type=payment_type,
+                    error=_format_payment_error(error),
+                )
+                if existing is not None:
+                    candidates.append(existing)
+                    matched.add(identity_key)
+            else:
+                candidates.append(candidate)
+                matched.add(identity_key)
+
+        if not section_is_complete:
+            # Retain old payments that cannot be confirmed as disappeared. Do
+            # not invent a failure per unmatched payment: the actual section
+            # or item failure already keeps the last payment unavailable.
+            for identity_key, existing in existing_by_key.items():
+                if identity_key not in matched:
+                    candidates.append(existing)
+
+            # Carry previous failures across incomplete sections until a
+            # complete response proves recovery or disappearance.
+            for key, previous in previous_failures.items():
+                if key not in seen_keys and key not in failures:
+                    failures[key] = previous
+
+        self.payments = candidates
+        self.payment_failures = failures
+        self.payment_section_complete = section_is_complete
+
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.id == json_data["_uid"], "UID does not match"
         assert self.type == json_data["_type"], "type does not match"
@@ -1134,10 +1339,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
         await self.premise.update_from_json(json_data["premise"])
 
         await self._async_update_meters(json_data["meters"])
-        await PikComfortPayment.update_list_with_models(
-            self.payments, json_data["payments"], self.api
-        )
-
+        await self._async_update_payments(json_data.get("payments"))
         await self._async_update_tickets(json_data["tickets"])
         await PikComfortReceipt.update_list_with_models(
             self.receipts, json_data["receipts"], self.api
@@ -2167,9 +2369,14 @@ class PikComfortPayment(_BaseIdentifiableModel):
             json_data["payment_point_details"], api_object
         )
 
-        timestamp = datetime.fromisoformat(json_data["payment_date"])
+        try:
+            timestamp = datetime.fromisoformat(json_data["payment_date"])
+        except ValueError as error:
+            raise ValueError(
+                "payment_date must be an ISO datetime"
+            ) from error
 
-        return cls(
+        payment = cls(
             api=api_object,
             id=json_data["_uid"],
             type=json_data["_type"],
@@ -2182,6 +2389,94 @@ class PikComfortPayment(_BaseIdentifiableModel):
             source_name=json_data["payment_point"],
             source_details=payment_point_details,
         )
+        payment._validate()
+        return payment
+
+    def _validate(self) -> None:
+        """Reject values that last-payment properties would rely on later."""
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("id must be a non-empty string")
+        if not isinstance(self.type, str) or not self.type:
+            raise ValueError("type must be a non-empty string")
+        if isinstance(self.amount, bool) or not isinstance(
+            self.amount, (int, float)
+        ):
+            raise ValueError("amount must be numeric")
+        if isinstance(self.status_id, bool) or not isinstance(
+            self.status_id, int
+        ):
+            raise ValueError("status must be an integer")
+        if not isinstance(self.check_url, str):
+            raise ValueError("check_url must be a string")
+        if not isinstance(self.bank_id, str):
+            raise ValueError("bank_id must be a string")
+        if not isinstance(self.timestamp, datetime):
+            raise ValueError("payment_date must be an ISO datetime")
+        if self.timestamp.tzinfo is None:
+            raise ValueError("payment_date must include a timezone")
+        if isinstance(self.payment_type, bool) or not isinstance(
+            self.payment_type, int
+        ):
+            raise ValueError("payment_type must be an integer")
+        if not isinstance(self.source_name, str):
+            raise ValueError("payment_point must be a string")
+        if not isinstance(self.source_details, PaymentPointDetails):
+            raise ValueError(
+                "payment_point_details must be an object"
+            )
+
+    @classmethod
+    async def create_from_json_list_resilient(
+        cls,
+        json_data_list: Any,
+        api_object: PikComfortAPI,
+        account_type: str,
+        account_id: str,
+    ) -> Tuple[
+        List["PikComfortPayment"], Dict[str, PaymentFailure], bool
+    ]:
+        """Build payments one by one, reporting malformed items instead of raising.
+
+        A payment is a single atomic unit: if any required part, including its
+        nested payment point details, cannot be parsed, no object is produced
+        for it. Items without usable identity are reported under an
+        account-scoped, bounded key.
+        """
+        payments: List[PikComfortPayment] = []
+        failures: Dict[str, PaymentFailure] = {}
+
+        if not isinstance(json_data_list, list):
+            failure = _payment_section_failure(account_type, account_id)
+            return payments, {failure.key: failure}, False
+
+        section_is_complete = True
+        for index, item_data in enumerate(json_data_list):
+            identity = _payment_identity(item_data)
+            if identity is None:
+                section_is_complete = False
+                failure = _payment_identity_failure(
+                    index, item_data, account_type, account_id
+                )
+                failures[failure.key] = failure
+                continue
+
+            payment_id, payment_type = identity
+            key = payment_failure_key(payment_type, payment_id)
+
+            try:
+                payment = await cls.create_from_json(item_data, api_object)
+            except PAYMENT_PARSE_ERRORS as error:
+                section_is_complete = False
+                failures[key] = PaymentFailure(
+                    key=key,
+                    payment_id=payment_id,
+                    payment_type=payment_type,
+                    error=_format_payment_error(error),
+                )
+            else:
+                payments.append(payment)
+
+        return payments, failures, section_is_complete
 
     @property
     def status(self) -> PaymentStatus:
@@ -2212,12 +2507,28 @@ class PaymentPointDetails(_BaseModel):
 
     @classmethod
     async def create_from_json(cls, json_data: Mapping[str, Any], api_object: PikComfortAPI):
-        return cls(
+        if not isinstance(json_data, Mapping):
+            raise ValueError(
+                "payment_point_details must be an object"
+            )
+
+        details = cls(
             api=api_object,
             icon_name=json_data["icon_name"],
             normalized_name=json_data["normalized_name"],
             color=json_data["color"],
         )
+        details._validate()
+        return details
+
+    def _validate(self) -> None:
+        """Reject nested detail values that are not strings."""
+        if not isinstance(self.icon_name, str):
+            raise ValueError("icon_name must be a string")
+        if not isinstance(self.normalized_name, str):
+            raise ValueError("normalized_name must be a string")
+        if not isinstance(self.color, str):
+            raise ValueError("color must be a string")
 
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         self.icon_name = json_data["icon_name"]

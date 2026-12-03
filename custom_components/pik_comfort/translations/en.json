@@ -145,6 +145,10 @@
         "malformed_ticket": {
             "title": "Malformed data for ticket {ticket}",
             "description": "PIK Comfort could not read the data for ticket {ticket}: {error}. Its state is hidden until a complete update is received. Other tickets and entities continue to update normally."
+        },
+        "malformed_payment": {
+            "title": "Malformed data for payment {payment}",
+            "description": "PIK Comfort could not read the data for payment {payment}: {error}. The last payment is hidden until a complete update is received. Other payments and entities continue to update normally."
         }
     },
     "title": "PIK Comfort"
