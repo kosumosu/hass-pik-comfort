@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from itertools import chain
 from typing import Any, Dict, List, Mapping, Optional, Type, TypeVar, final
@@ -10,6 +9,7 @@ from homeassistant.helpers import entity_platform
 
 from custom_components.pik_comfort._base import (
     BasePikComfortEntity,
+    async_apply_entity_changes,
     async_setup_entry_for_platforms,
 )
 from custom_components.pik_comfort.api import (
@@ -41,7 +41,6 @@ async def async_process_update(
     api_object: PikComfortAPI = config_entry.runtime_data.api_object
 
     new_entities = []
-    remove_tasks = []
     unknown_unit_meters = []
     meter_failures = []
 
@@ -147,55 +146,33 @@ async def async_process_update(
         hass, config_entry, unknown_unit_meters
     )
 
-    for entity in chain(
+    await async_apply_entity_changes(
+        hass,
+        platform,
+        new_entities,
+        chain(
             old_ticket_entities,
             old_last_payment_entities,
             old_last_receipt_entities,
             old_tariff_entities,
-    ):
-        _LOGGER.debug(f"Scheduling entity {entity} for removal")
-        remove_tasks.append(hass.async_create_task(entity.async_remove()))
+        ),
+    )
 
-    if new_entities:
-        # Await the real platform coroutine so reconciliation cannot finish
-        # while newly discovered entities are still being added. Home
-        # Assistant handles per-entity addition failures internally; its
-        # public API does not return a per-entity result.
-        await platform.async_add_entities(new_entities, False)
 
-    if remove_tasks:
-        try:
-            await asyncio.wait(remove_tasks, return_when=asyncio.ALL_COMPLETED)
-        except asyncio.CancelledError:
-            # Reconcile was cancelled during config entry teardown; do not let
-            # entity removal continue in the background.
-            for task in remove_tasks:
-                task.cancel()
-            await asyncio.gather(*remove_tasks, return_exceptions=True)
-            raise
-
-        # ``asyncio.wait`` only waits for the removals; it does not surface
-        # their failures. Retrieve every result before raising so no task
-        # exception is left unobserved and a failed removal fails the update.
-        removal_errors = [
-            task.exception() for task in remove_tasks if not task.cancelled()
-        ]
-        for error in removal_errors:
-            if error is not None:
-                raise error
+async def _async_process_update(
+        hass: HomeAssistant,
+        config_entry: PikComfortConfigEntry,
+        platform: entity_platform.EntityPlatform,
+) -> None:
+    await async_process_update(hass, config_entry, platform)
 
 
 async def async_setup_entry(
         hass: HomeAssistant, config_entry: PikComfortConfigEntry, async_add_entities
 ) -> bool:
-    # Capture the platform while Home Assistant's setup context provides it;
-    # later reconciliation runs outside that context.
-    platform = entity_platform.async_get_current_platform()
-
-    async def _async_process_update() -> None:
-        return await async_process_update(hass, config_entry, platform)
-
-    await async_setup_entry_for_platforms(hass, config_entry, _async_process_update)
+    await async_setup_entry_for_platforms(
+        hass, config_entry, _async_process_update
+    )
 
     return True
 

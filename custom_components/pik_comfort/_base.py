@@ -1,11 +1,13 @@
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, Awaitable, Callable, Dict, Optional
+from functools import partial
+from typing import Any, Awaitable, Callable, Dict, Iterable, Optional
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import entity_platform
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 
 from custom_components.pik_comfort.const import (
@@ -123,6 +125,57 @@ class BasePikComfortEntity(CoordinatorEntity[PikComfortCoordinator], ABC):
             registered.remove(self)
 
 
+async def async_apply_entity_changes(
+    hass: HomeAssistant,
+    platform: entity_platform.EntityPlatform,
+    new_entities: Iterable[Entity],
+    removed_entities: Iterable[Entity],
+) -> None:
+    """Add discovered entities and remove stale ones for one platform.
+
+    Removals are scheduled before additions, additions are awaited so
+    reconciliation cannot finish before a new entity exists, and every removal
+    result is retrieved so a failure is not left unobserved. Cancellation
+    cancels and drains the removal tasks before propagating.
+    """
+    new_entities = list(new_entities)
+
+    remove_tasks = []
+    for entity in removed_entities:
+        _LOGGER.debug(f"Scheduling entity {entity} for removal")
+        remove_tasks.append(hass.async_create_task(entity.async_remove()))
+
+    if new_entities:
+        # Await the real platform coroutine so reconciliation cannot finish
+        # while newly discovered entities are still being added. Home
+        # Assistant handles per-entity addition failures internally; its
+        # public API does not return a per-entity result.
+        await platform.async_add_entities(new_entities, False)
+
+    if not remove_tasks:
+        return
+
+    try:
+        await asyncio.wait(remove_tasks, return_when=asyncio.ALL_COMPLETED)
+    except asyncio.CancelledError:
+        # Reconcile was cancelled during config entry teardown; do not let
+        # entity removal continue in the background.
+        for task in remove_tasks:
+            task.cancel()
+        await asyncio.gather(*remove_tasks, return_exceptions=True)
+        raise
+
+    # ``asyncio.wait`` only waits for the removals; it does not surface
+    # their failures. Retrieve every result before raising so no task
+    # exception is left unobserved and a failed removal fails the update.
+    removal_errors = [
+        task.exception() for task in remove_tasks if not task.cancelled()
+    ]
+    for error in removal_errors:
+        if error is not None:
+            raise error
+
+
 async def async_handle_data_update(
     hass: HomeAssistant,
     config_entry: PikComfortConfigEntry,
@@ -179,7 +232,10 @@ async def async_handle_data_update(
 async def async_setup_entry_for_platforms(
     hass: HomeAssistant,
     config_entry: PikComfortConfigEntry,
-    async_process_update: Callable[[], Awaitable[None]],
+    async_process_update: Callable[
+        [HomeAssistant, PikComfortConfigEntry, entity_platform.EntityPlatform],
+        Awaitable[None],
+    ],
 ) -> None:
     platform = entity_platform.async_get_current_platform()
 
@@ -197,7 +253,11 @@ async def async_setup_entry_for_platforms(
 
     runtime = config_entry.runtime_data
     platform_entity_registrars = runtime.platform_entity_registrars
-    platform_entity_registrars[platform.domain] = async_process_update
+    # Bind the validated platform once. Registrars stay zero-argument callables
+    # so the reconciliation fan-out does not need to know platform details.
+    platform_entity_registrars[platform.domain] = partial(
+        async_process_update, hass, config_entry, platform
+    )
 
     if len(platform_entity_registrars) != len(SUPPORTED_PLATFORMS):
         _LOGGER.debug(log_prefix + "Ожидание загрузки других платформ")
