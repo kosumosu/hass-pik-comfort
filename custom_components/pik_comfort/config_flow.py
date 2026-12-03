@@ -8,6 +8,8 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
+    ConfigFlowContext,
+    ConfigFlowResult,
     OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_BASE, CONF_SCAN_INTERVAL, CONF_TOKEN, CONF_PASSWORD
@@ -161,7 +163,9 @@ def _handle_exception(
     return intl_error_code, error_message, error_code
 
 
-class _WithPasswordInput(FlowHandler, ABC):
+class _WithPasswordInput(
+    FlowHandler[ConfigFlowContext, ConfigFlowResult], ABC
+):
     def __init__(self) -> None:
         self._device_name: str = get_random_device_name()
         self._phone_number: Optional[str] = None
@@ -169,12 +173,12 @@ class _WithPasswordInput(FlowHandler, ABC):
         self._base_url: Optional[str] = None
 
     @abstractmethod
-    def _create_entry(self) -> Dict[str, Any]:
+    def _create_entry(self) -> ConfigFlowResult:
         raise NotImplementedError
 
     async def async_step_password_input(
         self, user_input: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+    ) -> ConfigFlowResult:
         errors = {}
         error_code = None
         error_message = None
@@ -227,7 +231,7 @@ class _WithPasswordInput(FlowHandler, ABC):
             errors=errors,
         )
 
-    async def _async_test_authentication(self) -> Dict[str, Any]:
+    async def _async_test_authentication(self) -> ConfigFlowResult:
         phone_number, auth_token = self._phone_number, self._auth_token
         log_prefix = f"[{mask_username(phone_number)}] "
 
@@ -263,10 +267,12 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
 
         self._api_object: Optional[PikComfortAPI] = None
 
-    def _create_entry(self) -> Dict[str, Any]:
+    def _create_entry(self) -> ConfigFlowResult:
         phone_number, auth_token = self._phone_number, self._auth_token
-        assert auth_token is not None, "Auth token not filled"
-        assert phone_number is not None, "Phone number not filled"
+        if auth_token is None:
+            raise RuntimeError("Auth token is not set")
+        if phone_number is None:
+            raise RuntimeError("Phone number is not set")
 
         data = {
             CONF_PHONE_NUMBER: phone_number,
@@ -285,7 +291,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
 
     async def async_step_user(
         self, user_input: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+    ) -> ConfigFlowResult:
         errors = {}
         error_code = None
         error_message = None
@@ -357,7 +363,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
 
     async def async_step_reconfigure(
         self, user_input: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+    ) -> ConfigFlowResult:
         """Replace connection data: the token and/or the backend address."""
         entry = self._get_reconfigure_entry()
         self._phone_number = entry.data[CONF_PHONE_NUMBER]
@@ -433,7 +439,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
 
     async def async_step_reconfigure_password(
         self, user_input: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+    ) -> ConfigFlowResult:
         """Get a fresh token from a password without storing the password."""
         entry = self._get_reconfigure_entry()
         errors = {}
@@ -484,7 +490,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
 
     def _async_reconfigure_finish(
         self, entry: ConfigEntry, token: str
-    ) -> Dict[str, Any]:
+    ) -> ConfigFlowResult:
         """Store the connection data and reload only when something changed."""
         data = dict(entry.data)
         data[CONF_TOKEN] = token
@@ -500,7 +506,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
-    ) -> Dict[str, Any]:
+    ) -> ConfigFlowResult:
         """Start re-authorization after the cloud rejected the stored token."""
         entry = self._get_reauth_entry()
         self._phone_number = entry_data[CONF_PHONE_NUMBER]
@@ -512,7 +518,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
 
     async def async_step_reauth_confirm(
         self, user_input: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+    ) -> ConfigFlowResult:
         """Ask for a password or a replacement token, but never store the password."""
         errors = {}
         error_code = None
@@ -594,10 +600,13 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
         )
         if password is not None:
             await api_object.async_authenticate(password, ttl=ttl)
-            assert api_object.token is not None
-            return api_object.token
+            token = api_object.token
+            if token is None:
+                raise RuntimeError("Authentication did not return a token")
+            return token
 
-        assert auth_token is not None
+        if auth_token is None:
+            raise RuntimeError("Auth token is required when no password is provided")
         await api_object.async_update_info()
         return auth_token
 
@@ -621,7 +630,7 @@ class PikComfortOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_init(
         self, user_input: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+    ) -> ConfigFlowResult:
         errors = {}
         description_placeholders = {}
 
