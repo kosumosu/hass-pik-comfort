@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+from contextlib import asynccontextmanager
+
+import aiohttp
 import pytest
 
 from custom_components.pik_comfort.api import (
@@ -15,6 +19,21 @@ from custom_components.pik_comfort.api import (
 
 from .conftest import Credentials
 from .fake_cloud import FakePikCloud
+
+
+def _capture_request_kwargs(monkeypatch, session) -> dict:
+    """Record request kwargs while still using the real aiohttp session."""
+    captured: dict = {}
+    original_request = session.request
+
+    @asynccontextmanager
+    async def recording_request(method, url, **kwargs):
+        captured.update(kwargs)
+        async with original_request(method, url, **kwargs) as response:
+            yield response
+
+    monkeypatch.setattr(session, "request", recording_request)
+    return captured
 
 
 @pytest.fixture
@@ -112,6 +131,123 @@ async def test_requests_look_like_the_android_app(pik_cloud, api):
     assert headers["X-Source"] == "Android"
     assert headers["Origin"] == "https://new.pik-comfort.ru/"
     assert headers["Authorization"] == f"Token {api.token}"
+
+
+@pytest.mark.fake_cloud
+async def test_response_bodies_are_not_logged_at_info(
+    pik_cloud, api, caplog
+):
+    """INFO logging never includes response payloads or auth secrets."""
+    caplog.set_level(logging.INFO)
+    payload_sentinel = "dashboard-payload-sentinel-8f3a"
+    password = "password-sentinel-3e6d"
+    pik_cloud.PASSWORD = password
+    pik_cloud.dashboard_data["debug_sentinel"] = payload_sentinel
+
+    await api.async_authenticate(password)
+    await api.async_update_info()
+
+    assert payload_sentinel not in caplog.text
+    assert pik_cloud.TOKEN not in caplog.text
+    assert password not in caplog.text
+
+
+@pytest.mark.fake_cloud
+async def test_error_response_bodies_are_not_logged_at_error(
+    pik_cloud, api, caplog
+):
+    """ERROR logging keeps status/code but omits server and auth bodies."""
+    caplog.set_level(logging.ERROR)
+    payload_sentinel = "error-payload-sentinel-4c1e"
+    pik_cloud.dashboard_error = {
+        "code": "server_error",
+        "message": payload_sentinel,
+    }
+
+    with pytest.raises(ServerError) as exc_info:
+        await api.async_update_info()
+
+    assert exc_info.value.error_code == "server_error"
+    assert payload_sentinel not in caplog.text
+    assert "server_error" in caplog.text
+
+    pik_cloud.dashboard_error = None
+    pik_cloud.token_invalidated = True
+
+    with pytest.raises(PikComfortAuthError):
+        await api.async_update_info()
+
+    assert "Invalid token" not in caplog.text
+
+
+@pytest.mark.fake_cloud
+async def test_response_bodies_are_logged_at_debug(
+    pik_cloud, api, caplog
+):
+    """DEBUG logs expose raw payloads while request passwords stay hidden."""
+    caplog.set_level(logging.DEBUG)
+    payload_sentinel = "debug-payload-sentinel-2d7b"
+    password = "password-sentinel-91af"
+    pik_cloud.PASSWORD = password
+    pik_cloud.dashboard_data["debug_sentinel"] = payload_sentinel
+
+    await api.async_authenticate(password)
+    await api.async_update_info()
+
+    assert payload_sentinel in caplog.text
+    assert pik_cloud.TOKEN in caplog.text
+    assert password not in caplog.text
+
+
+@pytest.mark.fake_cloud
+async def test_error_response_bodies_are_logged_at_debug(
+    pik_cloud, api, caplog
+):
+    """DEBUG logs also expose raw error response payloads."""
+    caplog.set_level(logging.DEBUG)
+    payload_sentinel = "debug-error-payload-sentinel-6a90"
+    pik_cloud.dashboard_error = {
+        "code": "server_error",
+        "message": payload_sentinel,
+    }
+
+    with pytest.raises(ServerError):
+        await api.async_update_info()
+
+    assert payload_sentinel in caplog.text
+
+
+@pytest.mark.fake_cloud
+async def test_default_request_timeout_is_30_seconds(
+    pik_cloud, api, pik_session, monkeypatch
+):
+    """Every request gets a bounded timeout without changing the session."""
+    captured = _capture_request_kwargs(monkeypatch, pik_session)
+    session_timeout = pik_session.timeout
+
+    await api.async_update_info()
+
+    timeout = captured["timeout"]
+    assert isinstance(timeout, aiohttp.ClientTimeout)
+    assert timeout.total == 30
+    assert pik_session.timeout == session_timeout
+    assert pik_session.timeout.total == session_timeout.total
+
+
+@pytest.mark.fake_cloud
+async def test_explicit_request_timeout_is_preserved(
+    pik_cloud, api, pik_session, monkeypatch
+):
+    """A caller-provided timeout is forwarded instead of being replaced."""
+    captured = _capture_request_kwargs(monkeypatch, pik_session)
+    explicit_timeout = aiohttp.ClientTimeout(total=7)
+
+    await api.async_request(
+        "/api/v20/aggregate/dashboard/", timeout=explicit_timeout
+    )
+
+    assert captured["timeout"] is explicit_timeout
+    assert explicit_timeout.total == 7
 
 
 def test_is_auth_error():

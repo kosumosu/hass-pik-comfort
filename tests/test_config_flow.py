@@ -470,6 +470,37 @@ async def test_config_flow_with_invalid_token(
     assert "base" in result["errors"]
 
 
+async def test_server_error_payload_is_not_logged(
+    hass,
+    pik_cloud,
+    pik_credentials: Credentials,
+    pik_token: str,
+    caplog,
+):
+    """Config-flow logging keeps the error code but not the response payload."""
+    caplog.set_level(logging.ERROR)
+    payload_sentinel = "config-flow-error-payload-sentinel-5b2c"
+    pik_cloud.dashboard_error = {
+        "code": "server_error",
+        "message": payload_sentinel,
+    }
+
+    result = await _start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_PHONE_NUMBER: pik_credentials.phone,
+            CONF_TOKEN: pik_token,
+            CONF_DEVICE_NAME: "pytest-device",
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"]["base"] == "server_error"
+    assert payload_sentinel not in caplog.text
+    assert "server_error" in caplog.text
+
+
 async def test_options_flow_form_has_no_credentials(
     hass, pik_cloud, mock_config_entry
 ):

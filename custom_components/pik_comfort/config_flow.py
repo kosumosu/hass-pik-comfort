@@ -144,7 +144,9 @@ def _handle_exception(
     if isinstance(error, ServerError):
         error_code = error.error_code
         error_message = error.error_message
-        log_message = f"Ошибка сервера ({error_code}): {error_message}"
+        log_message = (
+            f"Ошибка сервера (status={error.status}, code={error_code})"
+        )
         intl_error_code = "server_error"
     else:
         error_code = None

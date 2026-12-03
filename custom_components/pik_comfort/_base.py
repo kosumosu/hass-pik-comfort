@@ -222,7 +222,9 @@ async def async_handle_data_update(
             if exc:
                 failed_platforms.append(domain)
                 _LOGGER.error(
-                    log_prefix + f"Ошибка загрузки платформы {domain}: {repr(exc)}"
+                    log_prefix
+                    + f"Ошибка загрузки платформы {domain}: "
+                    + f"{type(exc).__name__}: {exc}"
                 )
 
         if failed_platforms:

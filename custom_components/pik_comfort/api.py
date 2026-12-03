@@ -91,6 +91,29 @@ RECEIPT_PARSE_ERRORS: Final = (
 
 MAX_RECEIPT_ERROR_LENGTH: Final = 200
 
+# Per-request timeout for the shared Home Assistant aiohttp session. The
+# session itself keeps its own defaults; only individual requests are bounded.
+API_REQUEST_TIMEOUT: Final = 30
+
+# Raw response bodies are logged only at DEBUG. Users enable DEBUG for this
+# integration with Home Assistant's standard "Enable debug logging" action,
+# which may expose tokens or personal data in the log.
+MAX_LOGGED_RESPONSE_LENGTH: Final = 2000
+
+
+def _log_response_body(action_title: str, response_data: Any) -> None:
+    """Log a bounded raw response body at DEBUG."""
+    if not _LOGGER.isEnabledFor(logging.DEBUG):
+        return
+
+    contents = str(response_data)
+    if len(contents) > MAX_LOGGED_RESPONSE_LENGTH:
+        contents = contents[: MAX_LOGGED_RESPONSE_LENGTH - 3] + "..."
+
+    _LOGGER.debug(
+        f"Raw response body while performing {action_title}: {contents}"
+    )
+
 
 class MeterFailure(NamedTuple):
     """Structured failure metadata for one meter in a dashboard snapshot."""
@@ -599,6 +622,12 @@ class PikComfortAPI:
             else:
                 method = aiohttp.hdrs.METH_GET
 
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = aiohttp.ClientTimeout(
+                total=API_REQUEST_TIMEOUT
+            )
+        timeout_total = getattr(kwargs["timeout"], "total", None)
+
         response_status = None
         response_data = None
         _LOGGER.debug(
@@ -613,8 +642,9 @@ class PikComfortAPI:
                     response_contents = await self._read_body(response)
                     _LOGGER.error(
                         f"[{self}] Authentication rejected while performing "
-                        f"{action_title} ({response_status}): {response_contents}"
+                        f"{action_title} (status: {response_status})"
                     )
+                    _log_response_body(action_title, response_contents)
                     raise PikComfortAuthError(
                         "Authentication rejected",
                         response_status,
@@ -632,8 +662,10 @@ class PikComfortAPI:
                         error_message = response_contents.get("message")
                         _LOGGER.error(
                             f"[{self}] Server error while performing "
-                            f"{action_title} (code: {error_code}): {error_message}"
+                            f"{action_title} (status: {response_status}, "
+                            f"code: {error_code})"
                         )
+                        _log_response_body(action_title, response_contents)
                         raise ServerError(
                             "Server error",
                             response_status,
@@ -644,8 +676,9 @@ class PikComfortAPI:
 
                     _LOGGER.error(
                         f"[{self}] Unexpected response while performing "
-                        f"{action_title} ({response_status}): {response_contents}"
+                        f"{action_title} (status: {response_status})"
                     )
+                    _log_response_body(action_title, response_contents)
                     raise RequestError(
                         "Unexpected response",
                         response_status,
@@ -657,7 +690,7 @@ class PikComfortAPI:
                 except (aiohttp.ClientError, ValueError) as error:
                     _LOGGER.error(
                         f"[{self}] Invalid response body while performing "
-                        f"{action_title} ({response_status}): {error}"
+                        f"{action_title} (status: {response_status}): {error}"
                     )
                     raise RequestError(
                         "Invalid response body", response_status, None
@@ -670,17 +703,11 @@ class PikComfortAPI:
         except asyncio.TimeoutError:
             _LOGGER.error(
                 f"[{self}] Timeout performing {action_title} "
-                f"(total timeout: {self._session.timeout.total})"
+                f"(total timeout: {timeout_total})"
             )
             raise RequestError("Timeout error", None, None)
 
-        response_data_str = str(response_data)
-        if len(response_data_str) > 150:
-            response_data_str = response_data_str[:147] + "..."
-
-        _LOGGER.debug(
-            f"[{self}] Received response after {action_title}: {response_data_str}"
-        )
+        _log_response_body(action_title, response_data)
 
         return response_data
 
@@ -709,8 +736,9 @@ class PikComfortAPI:
         except (KeyError, TypeError) as error:
             _LOGGER.error(
                 f"[{self}] Could not extract user/token information "
-                f"({error}): {resp_data}"
+                f"({type(error).__name__}: {error})"
             )
+            _log_response_body("authentication with password", resp_data)
             raise PikComfortException("Did not retrieve user/token information")
         else:
             self._user_id = user_id
