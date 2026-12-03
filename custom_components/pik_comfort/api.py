@@ -2886,7 +2886,7 @@ class PaymentStatus(IntEnum):
 class PikComfortPayment(_BaseIdentifiableModel):
     amount: float = attr.ib()
     status_id: int = attr.ib()
-    check_url: str = attr.ib()
+    check_url: Optional[str] = attr.ib()
     bank_id: str = attr.ib()
     timestamp: datetime = attr.ib()
     payment_type: int = attr.ib()
@@ -2936,8 +2936,8 @@ class PikComfortPayment(_BaseIdentifiableModel):
             self.status_id, int
         ):
             raise ValueError("status must be an integer")
-        if not isinstance(self.check_url, str):
-            raise ValueError("check_url must be a string")
+        if self.check_url is not None and not isinstance(self.check_url, str):
+            raise ValueError("check_url must be a string or null")
         if not isinstance(self.bank_id, str):
             raise ValueError("bank_id must be a string")
         if not isinstance(self.timestamp, datetime):
