@@ -1104,7 +1104,7 @@ async def test_malformed_payment_is_isolated_and_recovers(
     _add_payment(
         pik_cloud,
         "payment-0002",
-        "2026-01-09T10:00:00+03:00",
+        "2026-01-09T10:00:00.000000",
         status=3,
     )
 
@@ -1186,13 +1186,39 @@ async def test_malformed_payment_is_isolated_and_recovers(
     assert payment_state.attributes["amount"] == 500.0
 
 
+async def test_naive_payment_date_is_moscow_local_time(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """The cloud sends payment_date without an offset in Moscow local time."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    payment_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_PAYMENT_UNIQUE_ID
+    )
+    payment_state = hass.states.get(payment_id)
+    assert payment_state.attributes["timestamp"] == (
+        "2026-01-10T10:00:00+03:00"
+    )
+
+    pik_cloud.account_data["payments"][0]["payment_date"] = (
+        "2026-01-11T11:30:00.123456"
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    payment_state = hass.states.get(payment_id)
+    assert payment_state.attributes["timestamp"] == (
+        "2026-01-11T11:30:00.123456+03:00"
+    )
+
+
 @pytest.mark.parametrize(
     ("field", "value", "fragment"),
     [
         ("amount", "bad", "amount"),
         ("status", True, "status"),
         ("payment_date", "not-a-date", "payment_date"),
-        ("payment_date", "2026-01-10T10:00:00", "timezone"),
         ("check_url", [], "check_url"),
         ("bank_id", None, "bank_id"),
         ("payment_type", True, "payment_type"),
@@ -1207,7 +1233,7 @@ async def test_invalid_payment_values_are_isolated(
     _add_payment(
         pik_cloud,
         "payment-0002",
-        "2026-01-09T10:00:00+03:00",
+        "2026-01-09T10:00:00.000000",
         status=3,
     )
 
@@ -1253,7 +1279,7 @@ async def test_malformed_new_payment_does_not_block_other_updates(
     malformed.update(
         {
             "_uid": "payment-0002",
-            "payment_date": "2026-01-11T10:00:00+03:00",
+            "payment_date": "2026-01-11T10:00:00.000000",
         }
     )
     malformed.pop("payment_date")

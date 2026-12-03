@@ -33,7 +33,7 @@
   "emergency_phone_number": null,
   "last_readings_date": "2026-01-15",
   "last_turnover_date": "2026-01-01",
-  "linked_at": "2026-01-01T00:00:00+03:00",
+  "linked_at": "2026-01-01T00:00:00.000000",
   "premise": {
     "_uid": "premise-0001",
     "_type": "premise",
@@ -89,7 +89,7 @@
       "status": 2,
       "check_url": "https://example.invalid/check/0001",
       "bank_id": "test-bank",
-      "payment_date": "2026-01-10T10:00:00+03:00",
+      "payment_date": "2026-01-10T10:00:00.000000",
       "payment_type": 1,
       "payment_point": "Test Bank",
       "payment_point_details": {
@@ -164,8 +164,8 @@
           "value": 123.45,
           "average_in_month": 4.5,
           "user_value": 123.0,
-          "user_value_created": "2026-01-05T10:00:00+03:00",
-          "user_value_updated": "2026-01-05T10:00:00+03:00"
+          "user_value_created": "2026-01-05T10:00:00.000000",
+          "user_value_updated": "2026-01-05T10:00:00.000000"
         }
       ]
     }
@@ -179,9 +179,9 @@
       "classifier_id": "classifier-0001",
       "status": 200,
       "is_viewed": false,
-      "last_status_changed": "2026-01-12T10:00:00+03:00",
-      "created": "2026-01-11T10:00:00+03:00",
-      "updated": "2026-01-12T10:00:00+03:00",
+      "last_status_changed": "2026-01-12T10:00:00.000000",
+      "created": "2026-01-11T10:00:00.000000",
+      "updated": "2026-01-12T10:00:00.000000",
       "is_commentable": true,
       "attachments": [],
       "comments": []
