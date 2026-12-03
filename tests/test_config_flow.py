@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
@@ -16,6 +17,7 @@ from homeassistant.helpers import config_validation as cv
 
 from custom_components.pik_comfort.api import PikComfortAPI
 from custom_components.pik_comfort.config_flow import (
+    CONF_REQUEST_NEW_TOKEN,
     CONF_TOKEN_TTL,
     _is_custom_base_url,
 )
@@ -622,3 +624,104 @@ async def test_options_flow_rejects_short_device_name(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
     assert result["errors"] == {CONF_DEVICE_NAME: "device_name_invalid"}
+
+
+async def _start_reconfigure_flow(hass, entry):
+    return await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reconfigure", "entry_id": entry.entry_id},
+    )
+
+
+async def _start_reauth_flow(hass, entry):
+    entry.async_start_reauth(hass)
+    await hass.async_block_till_done()
+    flows = [
+        flow
+        for flow in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        if flow["context"]["source"] == "reauth"
+    ]
+    assert len(flows) == 1
+    return flows[0]
+
+
+@pytest.mark.fake_cloud
+@pytest.mark.parametrize(
+    "path",
+    [
+        "user_token",
+        "user_password",
+        "reconfigure_token",
+        "reconfigure_password",
+        "reauth",
+    ],
+)
+async def test_cancellation_propagates_from_config_flows(
+    hass,
+    pik_cloud,
+    pik_credentials: Credentials,
+    mock_config_entry,
+    monkeypatch,
+    path: str,
+):
+    """Cancelled API calls are not converted into an unknown flow error."""
+
+    async def _cancel(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    if path.endswith("_token"):
+        monkeypatch.setattr(PikComfortAPI, "async_update_info", _cancel)
+    else:
+        monkeypatch.setattr(PikComfortAPI, "async_authenticate", _cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        if path == "user_token":
+            result = await _start_user_flow(hass)
+            await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {
+                    CONF_PHONE_NUMBER: pik_credentials.phone,
+                    CONF_TOKEN: "cancelled-token",
+                    CONF_DEVICE_NAME: "pytest-device",
+                },
+            )
+        elif path == "user_password":
+            result = await _start_user_flow(hass)
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {
+                    CONF_PHONE_NUMBER: pik_credentials.phone,
+                    CONF_DEVICE_NAME: "pytest-device",
+                },
+            )
+            assert result["step_id"] == "password_input"
+            await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {CONF_PASSWORD: "cancelled-password"},
+            )
+        else:
+            mock_config_entry.add_to_hass(hass)
+            await hass.async_block_till_done()
+
+            if path == "reauth":
+                result = await _start_reauth_flow(hass, mock_config_entry)
+                await hass.config_entries.flow.async_configure(
+                    result["flow_id"],
+                    {CONF_PASSWORD: "cancelled-password"},
+                )
+            else:
+                result = await _start_reconfigure_flow(hass, mock_config_entry)
+                if path == "reconfigure_password":
+                    result = await hass.config_entries.flow.async_configure(
+                        result["flow_id"], {CONF_REQUEST_NEW_TOKEN: True}
+                    )
+                    assert result["step_id"] == "reconfigure_password"
+                    await hass.config_entries.flow.async_configure(
+                        result["flow_id"],
+                        {CONF_PASSWORD: "cancelled-password"},
+                    )
+                else:
+                    await hass.config_entries.flow.async_configure(
+                        result["flow_id"],
+                        {CONF_TOKEN: "cancelled-token"},
+                    )

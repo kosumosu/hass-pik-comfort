@@ -130,8 +130,8 @@ def _format_phone_number(phone_number: str) -> str:
 
 
 def _handle_exception(
-    phone_number: str, error: BaseException
-) -> Optional[Tuple[str, str, Optional[str]]]:
+    phone_number: str, error: Exception
+) -> Tuple[str, str, Optional[str]]:
     """Handle exception
 
     :param error:
@@ -199,7 +199,7 @@ class _WithPasswordInput(FlowHandler, ABC):
                     )
                     self._auth_token = api_object.token
                     return self._create_entry()
-                except BaseException as error:
+                except Exception as error:
                     intl_error_string, error_message, error_code = _handle_exception(
                         phone_number, error
                     )
@@ -320,7 +320,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
 
                 try:
                     return await self._async_test_authentication()
-                except BaseException as error:
+                except Exception as error:
                     errors[CONF_BASE], error_message, error_code = _handle_exception(
                         phone_number, error
                     )
@@ -390,7 +390,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
                         password=None,
                         auth_token=auth_token,
                     )
-                except BaseException as error:
+                except Exception as error:
                     intl_error_string, error_message, error_code = _handle_exception(
                         self._phone_number, error
                     )
@@ -452,7 +452,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
                         auth_token=None,
                         ttl=ttl,
                     )
-                except BaseException as error:
+                except Exception as error:
                     intl_error_string, error_message, error_code = _handle_exception(
                         self._phone_number, error
                     )
@@ -537,7 +537,7 @@ class PikComfortConfigFlow(ConfigFlow, _WithPasswordInput, domain=DOMAIN):
                         auth_token=auth_token,
                         ttl=ttl,
                     )
-                except BaseException as error:
+                except Exception as error:
                     intl_error_string, error_message, error_code = _handle_exception(
                         self._phone_number, error
                     )
