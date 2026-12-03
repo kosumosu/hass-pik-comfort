@@ -1,16 +1,24 @@
 {
     "domain": "pik_comfort",
     "name": "ПИК Комфорт / PIK Comfort",
-    "documentation": "https://github.com/kosumosu/hass-pik-comfort",
-    "issue_tracker": "https://github.com/kosumosu/hass-pik-comfort/issues",
-    "dependencies": [],
-    "version": "0.0.5",
+    "categories": [
+        "energy.meters_monitoring",
+        "water.meters_leak_detection"
+    ],
     "codeowners": [
         "@alryaz",
         "@tumb1er",
         "@kosumosu"
     ],
-    "requirements": [],
     "config_flow": true,
-    "iot_class": "cloud_polling"
+    "connectivity": [
+        "cloud"
+    ],
+    "dependencies": [],
+    "documentation": "https://github.com/kosumosu/hass-pik-comfort",
+    "integration_type": "service",
+    "iot_class": "cloud_polling",
+    "issue_tracker": "https://github.com/kosumosu/hass-pik-comfort/issues",
+    "requirements": [],
+    "version": "0.0.5"
 }

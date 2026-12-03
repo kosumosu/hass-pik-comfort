@@ -107,11 +107,6 @@
                     "unknown": "Неизвестно"
                 }
             },
-            "last_receipt": {
-                "state": {
-                    "0.0": "Оплачен"
-                }
-            },
             "ticket": {
                 "state": {
                     "received": "В обработке",

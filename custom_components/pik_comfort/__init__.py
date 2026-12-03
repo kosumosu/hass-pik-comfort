@@ -1,7 +1,6 @@
 """PIK Comfort integration."""
 __all__ = (
     "async_unload_entry",
-    "async_setup",
     "async_setup_entry",
     "DOMAIN",
     "mask_username",
@@ -21,7 +20,6 @@ from homeassistant.core import ServiceCall, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceEntry
-from homeassistant.helpers.typing import ConfigType
 
 from custom_components.pik_comfort.api import (
     PikComfortAPI,
@@ -76,15 +74,6 @@ def escape_markdown(text: str):
     parse = _RE_MARKDOWN_PARSE.sub(r"\\\1", text)
     reparse = _RE_MARKDOWN_REPARSE.sub(r"\1", parse)
     return reparse
-
-
-# noinspection PyUnusedLocal
-async def async_setup(hass: HomeAssistant, config: ConfigType):
-    """Set up the Pik Comfort component."""
-
-    # @TODO: move placeholder creation here
-
-    return True
 
 
 def _migrate_registry_ids(

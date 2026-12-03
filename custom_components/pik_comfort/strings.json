@@ -108,11 +108,6 @@
                     "unknown": "Unknown"
                 }
             },
-            "last_receipt": {
-                "state": {
-                    "0.0": "Paid"
-                }
-            },
             "ticket": {
                 "state": {
                     "received": "Received",
