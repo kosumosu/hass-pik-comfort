@@ -17,7 +17,6 @@ from homeassistant.data_entry_flow import FlowHandler
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from custom_components.pik_comfort import mask_username
 from custom_components.pik_comfort.api import (
     PikComfortAPI,
     PikComfortException,
@@ -34,6 +33,7 @@ from custom_components.pik_comfort.const import (
     DOMAIN,
     MIN_SCAN_INTERVAL,
 )
+from custom_components.pik_comfort.util import mask_username
 
 _LOGGER = logging.getLogger(__name__)
 

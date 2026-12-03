@@ -1,11 +1,8 @@
-"""Energosbyt API"""
+"""PIK Comfort integration."""
 __all__ = (
     "async_unload_entry",
     "async_setup",
     "async_setup_entry",
-    "config_flow",
-    "const",
-    "sensor",
     "DOMAIN",
     "mask_username",
 )
@@ -61,6 +58,7 @@ from custom_components.pik_comfort.runtime import (
     PikComfortConfigEntry,
     PikComfortRuntimeData,
 )
+from custom_components.pik_comfort.util import mask_username
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,10 +76,6 @@ def escape_markdown(text: str):
     parse = _RE_MARKDOWN_PARSE.sub(r"\\\1", text)
     reparse = _RE_MARKDOWN_REPARSE.sub(r"\1", parse)
     return reparse
-
-
-def mask_username(username: str):
-    return "***" + username[-3:]
 
 
 # noinspection PyUnusedLocal

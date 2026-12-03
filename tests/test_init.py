@@ -22,6 +22,18 @@ from custom_components.pik_comfort.const import (
 
 from .conftest import Credentials
 
+
+def test_package_public_names_resolve():
+    """Every exported package name exists and username masking is unchanged."""
+    import custom_components.pik_comfort as package
+
+    for name in package.__all__:
+        assert hasattr(package, name), name
+
+    assert package.mask_username("79990000000") == "***000"
+    assert package.mask_username("ab") == "***ab"
+
+
 EXPECTED_FAKE_ENTITIES = {
     "79990000000__last_payment__account__account-0001",
     "79990000000__last_receipt__account__account-0001",
