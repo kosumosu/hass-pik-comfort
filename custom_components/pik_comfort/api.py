@@ -5,6 +5,7 @@ import os
 import random
 import string
 from abc import ABC, abstractmethod
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from enum import IntEnum
 from typing import (
@@ -95,6 +96,10 @@ MAX_RECEIPT_ERROR_LENGTH: Final = 200
 # Per-request timeout for the shared Home Assistant aiohttp session. The
 # session itself keeps its own defaults; only individual requests are bounded.
 API_REQUEST_TIMEOUT: Final = 30
+
+# Maximum number of active HTTP attempts per API instance. The dashboard and
+# account reads can otherwise start one request per account at once.
+MAX_CONCURRENT_REQUESTS: Final = 4
 
 # Transient retry policy for idempotent reads. The overall coordinator polling
 # deadline is intentionally separate from this per-request retry budget.
@@ -589,6 +594,11 @@ class PikComfortAPI:
         # and scripts) and must not be closed by this object.
         self._session = session
 
+        # Bound the N+1 dashboard/account burst for this API instance. The
+        # semaphore is acquired per HTTP attempt and released before any retry
+        # backoff, so sleeping attempts do not consume a slot.
+        self._request_semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+
     def __repr__(self) -> str:
         return (
             f"<{self.__class__.__name__}("
@@ -624,6 +634,20 @@ class PikComfortAPI:
             return await response.text()
         except (aiohttp.ClientError, UnicodeDecodeError):
             return None
+
+    @asynccontextmanager
+    async def _limited_request(self, method: str, url: str, **kwargs):
+        """Run one HTTP attempt while holding a per-instance concurrency slot.
+
+        The slot is held for the request and its body read, then released
+        before retry backoff. Error and cancellation exits release it too.
+        """
+        async with self._request_semaphore:
+            # noinspection PyArgumentList
+            async with self._session.request(
+                method, url, **kwargs
+            ) as response:
+                yield response
 
     async def async_request(
             self,
@@ -677,8 +701,7 @@ class PikComfortAPI:
                 f"({method} request to: {full_url})"
             )
             try:
-                # noinspection PyArgumentList
-                async with self._session.request(
+                async with self._limited_request(
                     method, full_url, **kwargs
                 ) as response:
                     response_status = response.status
