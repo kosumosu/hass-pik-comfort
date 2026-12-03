@@ -87,8 +87,6 @@ async def async_process_update(
             new_entities.append(
                 PikComfortLastPaymentSensor(config_entry, *account_key)
             )
-        else:
-            existing_entity.async_schedule_update_ha_state(force_refresh=False)
 
         # Process last receipt per account
         # key is the same
@@ -103,8 +101,6 @@ async def async_process_update(
             new_entities.append(
                 PikComfortLastReceiptSensor(config_entry, *account_key)
             )
-        else:
-            existing_entity.async_schedule_update_ha_state(force_refresh=False)
 
         # Process tickets per account
         for ticket in account.tickets:
@@ -121,8 +117,6 @@ async def async_process_update(
                 new_entities.append(
                     PikComfortTicketSensor(config_entry, *account_key, *ticket_key)
                 )
-            else:
-                existing_entity.async_schedule_update_ha_state(force_refresh=False)
 
         # Process meters
         for meter in account.meters:
@@ -145,9 +139,6 @@ async def async_process_update(
                         PikComfortMeterTariffSensor(config_entry,
                                                     account.type, account.id, *tariff_key)
                     )
-                else:
-                    existing_entity.async_schedule_update_ha_state(
-                        force_refresh=False)
 
     async_reconcile_malformed_meter_issues(
         hass, config_entry, meter_failures
@@ -212,7 +203,7 @@ async def async_setup_entry(
 _LOGGER = logging.getLogger(__name__)
 
 
-class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
+class PikComfortLastPaymentSensor(BasePikComfortEntity, SensorEntity):
     _attr_translation_key = "last_payment"
 
     @property
@@ -296,7 +287,7 @@ class PikComfortLastPaymentSensor(SensorEntity, BasePikComfortEntity):
         }
 
 
-class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
+class PikComfortTicketSensor(BasePikComfortEntity, SensorEntity):
     _attr_translation_key = "ticket"
 
     def __init__(
@@ -307,8 +298,7 @@ class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
             ticket_type: str,
             ticket_id: str,
     ) -> None:
-        SensorEntity.__init__(self)
-        BasePikComfortEntity.__init__(self, config_entry, account_type, account_id)
+        super().__init__(config_entry, account_type, account_id)
 
         self.ticket_type: str = ticket_type
         self.ticket_id: str = ticket_id
@@ -404,7 +394,7 @@ class PikComfortTicketSensor(SensorEntity, BasePikComfortEntity):
         }
 
 
-class PikComfortLastReceiptSensor(SensorEntity, BasePikComfortEntity):
+class PikComfortLastReceiptSensor(BasePikComfortEntity, SensorEntity):
     _attr_translation_key = "last_receipt"
 
     @property
@@ -491,7 +481,7 @@ class PikComfortLastReceiptSensor(SensorEntity, BasePikComfortEntity):
         }
 
 
-class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
+class PikComfortMeterTariffSensor(BasePikComfortEntity, SensorEntity):
     def __init__(
             self,
             config_entry: PikComfortConfigEntry,
@@ -500,8 +490,7 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
             meter_id: str,
             tariff_type: int,
     ) -> None:
-        SensorEntity.__init__(self)
-        BasePikComfortEntity.__init__(self, config_entry, account_type, account_id)
+        super().__init__(config_entry, account_type, account_id)
         self.meter_id: str = meter_id
         self.tariff_type: int = tariff_type
 

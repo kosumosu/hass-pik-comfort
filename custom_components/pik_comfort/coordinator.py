@@ -104,6 +104,16 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
         """Refresh through the single-flight operation."""
         await self.async_update()
 
+    async def async_request_refresh(self) -> None:
+        """Run the standard CoordinatorEntity update through single-flight.
+
+        ``CoordinatorEntity.async_update`` calls this method. The base class
+        would jump straight to ``_async_refresh``, skipping reconciliation and
+        bypassing the join logic, so it must use the same operation as a
+        scheduled or manual update.
+        """
+        await self.async_update()
+
     async def _handle_refresh_interval(self, _now=None) -> None:
         """Run a scheduled refresh through the single-flight operation."""
         self._unsub_refresh = None
@@ -127,10 +137,10 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
         try:
             await self._async_do_refresh()
             if not self.last_update_success:
-                # The refresh handled a fetch failure itself. The models still
-                # hold stale data, so reconciling would rebuild entities from
-                # it and hide the original error. Only surface the failure.
-                self._async_write_entity_states()
+                # The refresh handled a fetch failure itself and already
+                # notified coordinator listeners. The models still hold stale
+                # data, so reconciling would rebuild entities from it and hide
+                # the original error.
                 return
 
             if self._reconcile is not None:
@@ -147,25 +157,8 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
 
     @callback
     def async_handle_update_failure(self, error: Exception) -> None:
-        """Report a failed update and make it visible on every entity."""
+        """Report a failed update and notify the subscribing entities."""
         self.async_set_update_error(error)
-        self._async_write_entity_states()
-
-    @callback
-    def _async_write_entity_states(self) -> None:
-        """Rewrite every entity state so the failure becomes visible.
-
-        Entities are not ``CoordinatorEntity`` instances yet, so notifying
-        coordinator listeners does not rewrite their states. Without this a
-        failed reconciliation would leave the last known values on screen.
-        """
-        runtime = getattr(self.config_entry, "runtime_data", None)
-        entities = getattr(runtime, "entities", None) or {}
-
-        for entity_list in entities.values():
-            for entity in entity_list:
-                if entity.hass is not None:
-                    entity.async_write_ha_state()
 
     async def _async_do_refresh(self) -> None:
         async with self._debounced_refresh.async_lock():

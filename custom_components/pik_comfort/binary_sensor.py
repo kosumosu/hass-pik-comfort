@@ -103,8 +103,6 @@ async def async_process_update(
                 new_entities.append(
                     PikComfortMeterSensor(config_entry, *account_key, *meter_key)
                 )
-            else:
-                existing_entity.async_schedule_update_ha_state(force_refresh=False)
 
     for entity in old_meter_entities:
         _LOGGER.debug(f"Scheduling entity {entity} for removal")
@@ -165,8 +163,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
         meter_type: str,
         meter_id: str,
     ) -> None:
-        BasePikComfortEntity.__init__(self, config_entry, account_type, account_id)
-        BinarySensorEntity.__init__(self)
+        super().__init__(config_entry, account_type, account_id)
 
         self.meter_type: str = meter_type
         self.meter_id: str = meter_id

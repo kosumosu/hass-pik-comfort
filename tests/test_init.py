@@ -442,10 +442,10 @@ async def test_entity_removal_is_idempotent(hass, pik_cloud, mock_config_entry):
     runtime = mock_config_entry.runtime_data
     entity = runtime.entities[PikComfortLastPaymentSensor][0]
 
-    await entity.async_will_remove_from_hass()
+    await entity.async_remove()
     assert entity not in runtime.entities[PikComfortLastPaymentSensor]
 
-    await entity.async_will_remove_from_hass()
+    await entity.async_remove()
 
 
 @pytest.mark.parametrize("suffix", ["-extra", "\n"])

@@ -6,8 +6,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import entity_platform
-from homeassistant.helpers.entity import Entity
-from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 
 from custom_components.pik_comfort.const import (
     CONF_PHONE_NUMBER,
@@ -25,7 +24,7 @@ from custom_components.pik_comfort.coordinator import PikComfortCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 
-class BasePikComfortEntity(Entity, ABC):
+class BasePikComfortEntity(CoordinatorEntity[PikComfortCoordinator], ABC):
     def __init__(
         self, config_entry: PikComfortConfigEntry, account_type: str, account_id: str
     ) -> None:
@@ -33,6 +32,10 @@ class BasePikComfortEntity(Entity, ABC):
 
         self.account_type: str = account_type
         self.account_id: str = account_id
+
+        # CoordinatorEntity owns the update subscription, availability and
+        # state writes. The coordinator is shared by every entity of the entry.
+        super().__init__(config_entry.runtime_data.coordinator)
 
     @property
     def account_object(self) -> Optional[PikComfortAccount]:
@@ -97,35 +100,27 @@ class BasePikComfortEntity(Entity, ABC):
     def api_object(self) -> PikComfortAPI:
         return self._config_entry.runtime_data.api_object
 
-    @property
-    def coordinator(self) -> PikComfortCoordinator:
-        return self._config_entry.runtime_data.coordinator
-
-    @property
-    def should_poll(self) -> bool:
-        return False
-
-    @property
-    def available(self) -> bool:
-        return self.coordinator.last_update_success
-
     async def async_added_to_hass(self) -> None:
+        # Subscribe to the coordinator first, then expose the entity to the
+        # reconciliation bookkeeping. async_on_remove runs the same cleanup on
+        # a normal removal and when adding the entity is aborted afterwards.
+        await super().async_added_to_hass()
         self._config_entry.runtime_data.entities.setdefault(
             self.__class__, []
         ).append(self)
+        self.async_on_remove(self._async_unregister_from_runtime)
 
-    async def async_will_remove_from_hass(self) -> None:
+    @callback
+    def _async_unregister_from_runtime(self) -> None:
+        """Drop this entity from the reconciliation bookkeeping."""
         runtime = getattr(self._config_entry, "runtime_data", None)
         entities = getattr(runtime, "entities", None)
-        if entities is not None:
-            registered = entities.get(self.__class__)
-            if registered is not None and self in registered:
-                registered.remove(self)
+        if entities is None:
+            return
 
-        await super().async_will_remove_from_hass()
-
-    async def async_update(self) -> None:
-        await self.coordinator.async_update()
+        registered = entities.get(self.__class__)
+        if registered is not None and self in registered:
+            registered.remove(self)
 
 
 async def async_handle_data_update(
@@ -217,11 +212,12 @@ async def async_setup_entry_for_platforms(
 
     @callback
     def _async_keep_coordinator_scheduling() -> None:
-        """Keep the coordinator interval alive.
+        """Keep the coordinator interval alive when there are no entities.
 
-        Entities are not CoordinatorEntity instances. Their states are written
-        by ``async_handle_data_update``, which the coordinator runs itself as
-        part of a single-flight update, so this listener has no work to do.
+        Entities subscribe to the coordinator themselves, so their listeners
+        keep polling alive. This listener covers the remaining case: an account
+        with no meters or tickets, or only disabled entities, would otherwise
+        leave the coordinator with no listeners and stop its schedule.
         """
 
     config_entry.async_on_unload(
