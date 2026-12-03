@@ -3,11 +3,7 @@
     "content_in_root": false,
     "zip_release": false,
     "render_readme": true,
-    "domains": [
-        "sensor",
-        "binary_sensor"
-    ],
     "country": "ru",
-    "homeassistant": "2021.11.0",
+    "homeassistant": "2026.11.0",
     "iot_class": "Cloud Polling"
 }
