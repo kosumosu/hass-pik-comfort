@@ -380,12 +380,44 @@ async def test_unknown_unit_hides_readings_and_reports_issue(
     assert state.attributes["unit_of_measurement"] == "m³"
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="meters missing from a successful snapshot are still auto-removed",
+)
 async def test_unknown_unit_issue_is_removed_when_meter_disappears(
     hass, pik_cloud, mock_config_entry
 ) -> None:
-    """A meter missing from a successful snapshot no longer owns an issue."""
+    """A missing meter keeps its entities while clearing its issue."""
     await _setup_entry(hass, mock_config_entry)
     coordinator = mock_config_entry.runtime_data.coordinator
+
+    tariff_unique_id = _meter_tariff_unique_id("meter-0001")
+    binary_unique_id = _meter_binary_unique_id("meter-0001")
+    tariff_entity_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, tariff_unique_id
+    )
+    binary_entity_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, binary_unique_id
+    )
+    registry = er.async_get(hass)
+    assert registry.async_get(tariff_entity_id).unique_id == tariff_unique_id
+    assert registry.async_get(binary_entity_id).unique_id == binary_unique_id
+    tariff_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortMeterTariffSensor
+        ]
+        if entity.meter_id == "meter-0001"
+    )
+    binary_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortMeterSensor
+        ]
+        if entity.meter_id == "meter-0001"
+    )
+    registered_unique_ids = _registered_unique_ids(hass, mock_config_entry)
+    meters = copy.deepcopy(pik_cloud.account_data["meters"])
 
     pik_cloud.account_data["meters"][0]["unit_name"] = UNKNOWN_UNIT
     await coordinator.async_refresh()
@@ -397,6 +429,36 @@ async def test_unknown_unit_issue_is_removed_when_meter_disappears(
     await hass.async_block_till_done()
 
     assert _owned_issues(hass, mock_config_entry) == {}
+    assert {
+        tariff_unique_id,
+        binary_unique_id,
+    } <= _registered_unique_ids(hass, mock_config_entry)
+    assert registry.async_get(tariff_entity_id) is not None
+    assert registry.async_get(binary_entity_id) is not None
+    assert registry.async_get(tariff_entity_id).unique_id == tariff_unique_id
+    assert registry.async_get(binary_entity_id).unique_id == binary_unique_id
+    assert hass.states.get(tariff_entity_id).state == "unavailable"
+    assert hass.states.get(binary_entity_id).state == "unavailable"
+    assert tariff_entity in mock_config_entry.runtime_data.entities[
+        PikComfortMeterTariffSensor
+    ]
+    assert binary_entity in mock_config_entry.runtime_data.entities[
+        PikComfortMeterSensor
+    ]
+
+    pik_cloud.account_data["meters"] = meters
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(tariff_entity_id).state == "123.45"
+    assert hass.states.get(binary_entity_id).state != "unavailable"
+    assert _registered_unique_ids(hass, mock_config_entry) == registered_unique_ids
+    assert tariff_entity in mock_config_entry.runtime_data.entities[
+        PikComfortMeterTariffSensor
+    ]
+    assert binary_entity in mock_config_entry.runtime_data.entities[
+        PikComfortMeterSensor
+    ]
 
 
 async def test_missing_reading_is_unknown_not_unavailable(
