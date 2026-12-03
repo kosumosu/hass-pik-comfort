@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_SCAN_INTERVAL
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HassJob, HassJobType, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -26,8 +27,23 @@ from custom_components.pik_comfort.const import (
 _LOGGER = logging.getLogger(__name__)
 
 
+def _next_aligned_slot(slot: float, interval: float, now: float) -> float:
+    """Return the first fixed-cadence slot strictly after ``now``.
+
+    ``slot`` is the anchor of the cadence (usually the previously planned
+    slot). Once it is no longer in the future, whole intervals are skipped
+    until the next slot is. This keeps polling aligned to the original
+    schedule instead of drifting by the duration of each update.
+    """
+    if slot > now:
+        return slot
+
+    steps = math.floor((now - slot) / interval) + 1
+    return slot + steps * interval
+
+
 class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
-    """Fetch the account dashboard on a schedule and notify entities.
+    """Fetch the account dashboard on a fixed schedule and notify entities.
 
     The API object updates its :class:`InfoResult` in place, so entities keep
     reading the same object. The coordinator owns the schedule, coalesces
@@ -40,6 +56,14 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
     operation instead of starting another one, so a burst of
     ``homeassistant.update_entity`` calls produces one API request and one
     reconciliation.
+
+    Scheduling is anchored to the previously planned slot on the event loop's
+    monotonic clock (``_next_slot``). Completing an update early therefore
+    does not move the next poll to ``completion + interval``. A manual update
+    keeps a still-future slot unchanged; an overrun skips missed slots and
+    schedules the next future aligned one. ``_scheduled_slot`` records the
+    slot that is currently firing so the schedule can advance from it even if
+    the update itself took much longer than one interval.
     """
 
     def __init__(
@@ -61,6 +85,13 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
         self.api_object = api_object
         self._reconcile: Callable[[], Awaitable[None]] | None = None
         self._update_task: asyncio.Task[None] | None = None
+
+        # Absolute loop-clock time of the next planned poll. It is the anchor
+        # that keeps the cadence fixed across updates of different durations.
+        self._next_slot: float | None = None
+        # The slot that is currently firing, used to advance the anchor by at
+        # least one interval even if the update finishes quickly.
+        self._scheduled_slot: float | None = None
 
     @callback
     def async_set_reconcile_callback(
@@ -114,10 +145,164 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
         """
         await self.async_update()
 
+    @callback
+    def _loop_time(self) -> float:
+        """Return the event loop's monotonic clock."""
+        return self.hass.loop.time()
+
+    @callback
+    def _schedule_timer(self, when: float) -> None:
+        """Arm the one-shot timer for an absolute loop-clock slot."""
+        refresh_job = HassJob(
+            self.__wrap_handle_refresh_interval,
+            f"{self.name} refresh interval",
+            job_type=HassJobType.Callback,
+            cancel_on_shutdown=True,
+        )
+        self._unsub_refresh = self.hass.loop.call_at(
+            when, self.__wrap_handle_refresh_interval, refresh_job
+        ).cancel
+
+    @callback
+    def __wrap_handle_refresh_interval(self, _: HassJob) -> None:
+        """Start a scheduled refresh as a background task."""
+        if self.config_entry:
+            self.config_entry.async_create_background_task(
+                self.hass,
+                self._handle_refresh_interval(),
+                name=f"{self.name} - {self.config_entry.title} - refresh",
+                eager_start=True,
+            )
+        else:
+            self.hass.async_create_background_task(
+                self._handle_refresh_interval(),
+                name=f"{self.name} - refresh",
+                eager_start=True,
+            )
+
+    @callback
+    def _schedule_refresh(self) -> None:
+        """Schedule the next poll on the fixed cadence.
+
+        This mirrors ``DataUpdateCoordinator._schedule_refresh`` (listener,
+        ``pref_disable_polling``, ``retry_after``, job and cancellation
+        handling) but keeps an absolute slot anchor instead of scheduling
+        ``now + interval`` after every completed update.
+        """
+        if self._update_interval_seconds is None:
+            return
+
+        if self.config_entry and self.config_entry.pref_disable_polling:
+            return
+
+        # As in the base class, do not cancel the debouncer here.
+        self._async_unsub_refresh()
+
+        interval = self._update_interval_seconds
+        now = self._loop_time()
+        retry_after = self._retry_after
+        self._retry_after = None
+        scheduled_slot = self._scheduled_slot
+        self._scheduled_slot = None
+
+        if retry_after is not None:
+            # Preserve the base-class override for a requested retry backoff.
+            next_slot = now + retry_after + self._microsecond
+        elif scheduled_slot is not None:
+            # Advance from the slot that fired, even when the update finished
+            # before its deadline, and skip any slots missed during an overrun.
+            next_slot = _next_aligned_slot(
+                scheduled_slot + interval, interval, now
+            )
+        elif self._next_slot is not None:
+            # Manual refresh: keep the planned slot while it is still ahead.
+            next_slot = _next_aligned_slot(self._next_slot, interval, now)
+        else:
+            next_slot = now + interval + self._microsecond
+
+        self._next_slot = next_slot
+        self._schedule_timer(next_slot)
+        _LOGGER.debug(
+            "[%s] Next poll planned at loop time %.3f (in %.1fs)",
+            self.name,
+            next_slot,
+            next_slot - now,
+        )
+
     async def _handle_refresh_interval(self, _now=None) -> None:
         """Run a scheduled refresh through the single-flight operation."""
         self._unsub_refresh = None
-        await self.async_update()
+        fired_slot = self._next_slot
+        self._scheduled_slot = fired_slot
+        try:
+            await self.async_update()
+        finally:
+            self._scheduled_slot = None
+            self._ensure_refresh_scheduled(fired_slot)
+
+    @callback
+    def _ensure_refresh_scheduled(self, fired_slot: float | None) -> None:
+        """Make sure a scheduled occurrence leaves a future poll armed.
+
+        A scheduled callback normally lets ``_async_refresh`` arm the timer.
+        If that refresh had already finished its fetch before reconciliation
+        and the next slot then joined the still-running operation, the timer
+        was consumed without arming another one. This advances the anchor and
+        re-arms it so polling cannot silently stop.
+        """
+        if self._update_interval_seconds is None:
+            return
+
+        if self.config_entry and self.config_entry.pref_disable_polling:
+            return
+
+        if self._shutdown_requested or self.hass.is_stopping:
+            return
+
+        if not self._listeners:
+            return
+
+        if not self.last_update_success and isinstance(
+            self.last_exception, ConfigEntryAuthFailed
+        ):
+            # Leave auth failures to the reauth flow instead of polling with
+            # an unusable token.
+            return
+
+        now = self._loop_time()
+        if self._next_slot is not None and self._next_slot > now:
+            return
+
+        interval = self._update_interval_seconds
+        if self._next_slot is not None:
+            next_slot = _next_aligned_slot(self._next_slot, interval, now)
+        elif fired_slot is not None:
+            next_slot = _next_aligned_slot(fired_slot + interval, interval, now)
+        else:
+            next_slot = now + interval + self._microsecond
+
+        self._next_slot = next_slot
+        self._schedule_timer(next_slot)
+
+    @callback
+    def _overall_timeout(self) -> float | None:
+        """Return the time allowed for one whole fetch operation.
+
+        A scheduled update at slot ``T`` must finish before ``T + interval``;
+        a manual update must not cross the next planned poll. Before the first
+        poll has been planned there is no anchor, so one scan interval is the
+        bound. ``None`` means polling is disabled and no deadline is imposed.
+        """
+        interval = self._update_interval_seconds
+        if interval is None:
+            return None
+
+        now = self._loop_time()
+        if self._next_slot is None:
+            return interval
+
+        deadline = _next_aligned_slot(self._next_slot, interval, now)
+        return max(0.0, deadline - now)
 
     async def async_cancel_update(self) -> None:
         """Cancel an in-flight update so teardown cannot race with it."""
@@ -190,7 +375,11 @@ class PikComfortCoordinator(DataUpdateCoordinator[InfoResult]):
 
     async def _async_update_data(self) -> InfoResult:
         try:
-            return await self.api_object.async_update_info()
+            # The API applies its own 30-second ceiling per attempt. This
+            # outer timeout covers the whole fetch (dashboard, all account
+            # reads and any retry sleeps) and ends before the next poll.
+            async with asyncio.timeout(self._overall_timeout()):
+                return await self.api_object.async_update_info()
 
         except PikComfortException as error:
             if is_auth_error(error):
