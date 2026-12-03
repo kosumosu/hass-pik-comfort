@@ -20,6 +20,7 @@ from custom_components.pik_comfort.api import (
     MeterFailure,
     PikComfortAPI,
     PikComfortAccount,
+    TicketFailure,
 )
 from custom_components.pik_comfort.coordinator import PikComfortCoordinator
 
@@ -61,6 +62,15 @@ class BasePikComfortEntity(CoordinatorEntity[PikComfortCoordinator], ABC):
         if account_object is None:
             return None
         return account_object.meter_failure(meter_type, meter_id)
+
+    def ticket_failure_for(
+        self, ticket_type: str, ticket_id: str
+    ) -> Optional[TicketFailure]:
+        """Return the latest parse failure for a ticket, if it has one."""
+        account_object = self.account_object
+        if account_object is None:
+            return None
+        return account_object.ticket_failure(ticket_type, ticket_id)
 
     @property
     def device_info(self) -> Dict[str, Any]:

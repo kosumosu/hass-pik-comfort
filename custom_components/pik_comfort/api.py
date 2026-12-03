@@ -52,6 +52,21 @@ UNCONFIRMED_METER_ERROR: Final = (
     "meter could not be confirmed in an incomplete response"
 )
 
+# A ticket is parsed as one atomic unit, including its nested comments and
+# attachments. Programming errors are intentionally not swallowed here either.
+TICKET_PARSE_ERRORS: Final = (
+    KeyError,
+    TypeError,
+    ValueError,
+    AssertionError,
+    IndexError,
+)
+
+MAX_TICKET_ERROR_LENGTH: Final = 200
+UNCONFIRMED_TICKET_ERROR: Final = (
+    "ticket could not be confirmed in an incomplete response"
+)
+
 
 class MeterFailure(NamedTuple):
     """Structured failure metadata for one meter in a dashboard snapshot."""
@@ -115,6 +130,73 @@ def _identity_failure(
         key=key,
         meter_id=None,
         meter_type=None,
+        error=error,
+        label=label,
+    )
+
+
+class TicketFailure(NamedTuple):
+    """Structured failure metadata for one ticket in a dashboard snapshot."""
+
+    key: str
+    ticket_id: Optional[str]
+    ticket_type: Optional[str]
+    error: str
+    label: Optional[str] = None
+
+
+def ticket_failure_key(ticket_type: str, ticket_id: str) -> str:
+    """Return the stable key that identifies one ticket across refreshes."""
+    return f"{ticket_type}:{ticket_id}"
+
+
+def _ticket_identity(item_data: Any) -> Optional[Tuple[str, str]]:
+    """Return ``(ticket_id, ticket_type)`` when an item can be reconciled."""
+    if not isinstance(item_data, Mapping):
+        return None
+
+    ticket_id = item_data.get("_uid")
+    ticket_type = item_data.get("_type")
+    if not isinstance(ticket_id, str) or not ticket_id:
+        return None
+    if not isinstance(ticket_type, str) or not ticket_type:
+        return None
+
+    return ticket_id, ticket_type
+
+
+def _format_ticket_error(error: BaseException) -> str:
+    """Describe a parse error without embedding unbounded payload content."""
+    if isinstance(error, KeyError) and error.args:
+        message = f"missing required field {error.args[0]!r}"
+    elif isinstance(error, AssertionError):
+        message = f"invalid ticket data: {error}"
+    else:
+        message = f"{type(error).__name__}: {error}"
+    return message[:MAX_TICKET_ERROR_LENGTH]
+
+
+def _ticket_identity_failure(
+    index: int, item_data: Any, account_type: str, account_id: str
+) -> TicketFailure:
+    """Build a bounded failure record for a ticket without usable identity."""
+    key = f"unidentified:{account_type}:{account_id}:{index}"
+    label = f"item-{index}"
+    if not isinstance(item_data, Mapping):
+        error = f"ticket item {index} is not an object"
+    else:
+        missing = [
+            field
+            for field in ("_uid", "_type")
+            if not isinstance(item_data.get(field), str)
+            or not item_data.get(field)
+        ]
+        error = "missing required identity: " + ", ".join(missing)
+
+    return TicketFailure(
+        key=key,
+        ticket_id=None,
+        ticket_type=None,
         error=error,
         label=label,
     )
@@ -735,12 +817,21 @@ class PikComfortAccount(_BaseIdentifiableModel):
     tickets: List["PikComfortTicket"] = attr.ib()
     insurance: Optional[Mapping[str, Any]] = attr.ib(default=None)
     meter_failures: Dict[str, MeterFailure] = attr.ib(factory=dict)
+    ticket_failures: Dict[str, TicketFailure] = attr.ib(factory=dict)
 
     def meter_failure(
         self, meter_type: str, meter_id: str
     ) -> Optional[MeterFailure]:
         """Return the failure recorded for a meter in the latest snapshot."""
         return self.meter_failures.get(meter_failure_key(meter_type, meter_id))
+
+    def ticket_failure(
+        self, ticket_type: str, ticket_id: str
+    ) -> Optional[TicketFailure]:
+        """Return the failure recorded for a ticket in the latest snapshot."""
+        return self.ticket_failures.get(
+            ticket_failure_key(ticket_type, ticket_id)
+        )
 
     @property
     def last_payment(self) -> Optional["PikComfortPayment"]:
@@ -806,8 +897,13 @@ class PikComfortAccount(_BaseIdentifiableModel):
             json_data["building"], api_object
         )
 
-        tickets = await PikComfortTicket.create_from_json_list(
-            json_data["tickets"], api_object
+        tickets, ticket_failures = (
+            await PikComfortTicket.create_from_json_list_resilient(
+                json_data["tickets"],
+                api_object,
+                json_data["_type"],
+                json_data["_uid"],
+            )
         )
         receipts = await PikComfortReceipt.create_from_json_list(
             json_data["receipts"], api_object
@@ -870,6 +966,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
             notifications=notifications,
             insurance=insurance,
             meter_failures=meter_failures,
+            ticket_failures=ticket_failures,
         )
 
     async def _async_update_meters(
@@ -950,6 +1047,84 @@ class PikComfortAccount(_BaseIdentifiableModel):
         self.meters = candidates
         self.meter_failures = failures
 
+    async def _async_update_tickets(
+        self, json_data_list: Iterable[Mapping[str, Any]]
+    ) -> None:
+        """Rebuild tickets atomically, isolating a malformed ticket."""
+        existing_by_key: Dict[Tuple[str, str], PikComfortTicket] = {
+            (ticket.type, ticket.id): ticket for ticket in self.tickets
+        }
+        candidates: List[PikComfortTicket] = []
+        failures: Dict[str, TicketFailure] = {}
+        previous_failures = self.ticket_failures
+        matched: Set[Tuple[str, str]] = set()
+        seen_keys: Set[str] = set()
+        section_is_complete = True
+
+        for index, item_data in enumerate(json_data_list):
+            identity = _ticket_identity(item_data)
+            if identity is None:
+                section_is_complete = False
+                failure = _ticket_identity_failure(
+                    index, item_data, self.type, self.id
+                )
+                failures[failure.key] = failure
+                continue
+
+            ticket_id, ticket_type = identity
+            identity_key = (ticket_type, ticket_id)
+            key = ticket_failure_key(ticket_type, ticket_id)
+            seen_keys.add(key)
+            existing = existing_by_key.get(identity_key)
+
+            try:
+                # Build a fresh candidate instead of mutating the old object,
+                # so a partial failure cannot leave mixed old/new data.
+                candidate = await PikComfortTicket.create_from_json(
+                    item_data, self.api
+                )
+            except TICKET_PARSE_ERRORS as error:
+                section_is_complete = False
+                failures[key] = TicketFailure(
+                    key=key,
+                    ticket_id=ticket_id,
+                    ticket_type=ticket_type,
+                    error=_format_ticket_error(error),
+                )
+                if existing is not None:
+                    candidates.append(existing)
+                    matched.add(identity_key)
+            else:
+                candidates.append(candidate)
+                matched.add(identity_key)
+
+        if not section_is_complete:
+            # An incomplete section is not authoritative for deletion: an old
+            # ticket absent from the parsed subset may belong to a bad item.
+            for identity_key, existing in existing_by_key.items():
+                if identity_key not in matched:
+                    candidates.append(existing)
+                    key = ticket_failure_key(*identity_key)
+                    failures[key] = previous_failures.get(
+                        key,
+                        TicketFailure(
+                            key=key,
+                            ticket_id=existing.id,
+                            ticket_type=existing.type,
+                            error=UNCONFIRMED_TICKET_ERROR,
+                        ),
+                    )
+
+            # A failed identity absent from a non-authoritative section is not
+            # proven to have disappeared, so keep its repair until a complete
+            # snapshot can clear it.
+            for key, previous in previous_failures.items():
+                if key not in seen_keys and key not in failures:
+                    failures[key] = previous
+
+        self.tickets = candidates
+        self.ticket_failures = failures
+
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.id == json_data["_uid"], "UID does not match"
         assert self.type == json_data["_type"], "type does not match"
@@ -963,9 +1138,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
             self.payments, json_data["payments"], self.api
         )
 
-        await PikComfortTicket.update_list_with_models(
-            self.tickets, json_data["tickets"], self.api
-        )
+        await self._async_update_tickets(json_data["tickets"])
         await PikComfortReceipt.update_list_with_models(
             self.receipts, json_data["receipts"], self.api
         )
@@ -1174,27 +1347,69 @@ class PikComfortTicket(_BaseIdentifiableModel):
     def status(self) -> TicketStatus:
         return TicketStatus(self.status_id)
 
+    def _validate(self) -> None:
+        """Reject values that ticket entity properties would fail on later."""
+        if isinstance(self.status_id, bool) or not isinstance(
+            self.status_id, int
+        ):
+            raise ValueError("status must be an integer")
+        try:
+            TicketStatus(self.status_id)
+        except ValueError as error:
+            raise ValueError(
+                f"status is not a known TicketStatus: {self.status_id}"
+            ) from error
+        if not isinstance(self.is_viewed, bool):
+            raise ValueError("is_viewed must be a boolean")
+        if not isinstance(self.is_commentable, bool):
+            raise ValueError("is_commentable must be a boolean")
+        if self.is_liked is not None and not isinstance(self.is_liked, bool):
+            raise ValueError("is_liked must be a boolean or null")
+        if not isinstance(self.comments, list):
+            raise ValueError("comments must be a list")
+        if not isinstance(self.attachments, list):
+            raise ValueError("attachments must be a list")
+
     @staticmethod
     def _prepare_dates(
             json_data: Mapping[str, Any]
     ) -> Tuple[datetime, datetime, datetime]:
-        last_status_changed = datetime.fromisoformat(json_data["last_status_changed"])
-        created = datetime.fromisoformat(json_data["created"])
-        updated = datetime.fromisoformat(json_data["updated"])
+        try:
+            last_status_changed = datetime.fromisoformat(
+                json_data["last_status_changed"]
+            )
+        except ValueError as error:
+            raise ValueError(
+                "last_status_changed must be an ISO datetime"
+            ) from error
+        try:
+            created = datetime.fromisoformat(json_data["created"])
+        except ValueError as error:
+            raise ValueError("created must be an ISO datetime") from error
+        try:
+            updated = datetime.fromisoformat(json_data["updated"])
+        except ValueError as error:
+            raise ValueError("updated must be an ISO datetime") from error
 
         return last_status_changed, created, updated
 
     @classmethod
     async def create_from_json(cls, json_data: Mapping[str, Any], api_object: PikComfortAPI):
         last_status_changed, created, updated = cls._prepare_dates(json_data)
+        attachments_data = json_data["attachments"]
+        if not isinstance(attachments_data, list):
+            raise ValueError("attachments must be a list")
+        comments_data = json_data["comments"]
+        if not isinstance(comments_data, list):
+            raise ValueError("comments must be a list")
         attachments = await PikComfortAttachmentImage.create_from_json_list(
-            json_data["attachments"], api_object
+            attachments_data, api_object
         )
         comments = await PikComfortComment.create_from_json_list(
-            json_data["comments"], api_object
+            comments_data, api_object
         )
 
-        return cls(
+        ticket = cls(
             api=api_object,
             id=json_data["_uid"],
             type=json_data["_type"],
@@ -1210,6 +1425,52 @@ class PikComfortTicket(_BaseIdentifiableModel):
             attachments=attachments,
             comments=comments,
         )
+        ticket._validate()
+        return ticket
+
+    @classmethod
+    async def create_from_json_list_resilient(
+        cls,
+        json_data_list: Iterable[Mapping[str, Any]],
+        api_object: PikComfortAPI,
+        account_type: str,
+        account_id: str,
+    ) -> Tuple[List["PikComfortTicket"], Dict[str, TicketFailure]]:
+        """Build tickets one by one, reporting malformed items instead of raising.
+
+        A ticket is a single atomic unit: if any required part, including a
+        nested comment or attachment, cannot be parsed, no object is produced
+        for it. Items without usable identity are reported under an
+        account-scoped, bounded key.
+        """
+        tickets: List[PikComfortTicket] = []
+        failures: Dict[str, TicketFailure] = {}
+
+        for index, item_data in enumerate(json_data_list):
+            identity = _ticket_identity(item_data)
+            if identity is None:
+                failure = _ticket_identity_failure(
+                    index, item_data, account_type, account_id
+                )
+                failures[failure.key] = failure
+                continue
+
+            ticket_id, ticket_type = identity
+            key = ticket_failure_key(ticket_type, ticket_id)
+
+            try:
+                ticket = await cls.create_from_json(item_data, api_object)
+            except TICKET_PARSE_ERRORS as error:
+                failures[key] = TicketFailure(
+                    key=key,
+                    ticket_id=ticket_id,
+                    ticket_type=ticket_type,
+                    error=_format_ticket_error(error),
+                )
+            else:
+                tickets.append(ticket)
+
+        return tickets, failures
 
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.id == json_data["_uid"], "UID does not match"

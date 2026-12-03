@@ -141,6 +141,10 @@
         "malformed_meter": {
             "title": "Malformed data for meter {meter}",
             "description": "PIK Comfort could not read the data for meter {meter}: {error}. Its readings are hidden until a complete update is received. Other meters and entities continue to update normally."
+        },
+        "malformed_ticket": {
+            "title": "Malformed data for ticket {ticket}",
+            "description": "PIK Comfort could not read the data for ticket {ticket}: {error}. Its state is hidden until a complete update is received. Other tickets and entities continue to update normally."
         }
     },
     "title": "PIK Comfort"

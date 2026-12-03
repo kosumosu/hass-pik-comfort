@@ -25,6 +25,7 @@ from custom_components.pik_comfort.api import (
 from custom_components.pik_comfort.const import ATTRIBUTION
 from custom_components.pik_comfort.issues import (
     async_reconcile_malformed_meter_issues,
+    async_reconcile_malformed_ticket_issues,
     async_reconcile_unknown_unit_issues,
 )
 from custom_components.pik_comfort.runtime import PikComfortConfigEntry
@@ -43,6 +44,7 @@ async def async_process_update(
     new_entities = []
     unknown_unit_meters = []
     meter_failures = []
+    ticket_failures = []
 
     # Retrieve entities with their types
     entities: Dict[
@@ -71,6 +73,7 @@ async def async_process_update(
     # Process accounts
     for account in info.accounts:
         meter_failures.extend(account.meter_failures.values())
+        ticket_failures.extend(account.ticket_failures.values())
 
         # Process last payment per account
         account_key = (account.type, account.id)
@@ -141,6 +144,9 @@ async def async_process_update(
 
     async_reconcile_malformed_meter_issues(
         hass, config_entry, meter_failures
+    )
+    async_reconcile_malformed_ticket_issues(
+        hass, config_entry, ticket_failures
     )
     async_reconcile_unknown_unit_issues(
         hass, config_entry, unknown_unit_meters
@@ -300,7 +306,12 @@ class PikComfortTicketSensor(BasePikComfortEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success and bool(self._ticket_object)
+        return (
+            self.coordinator.last_update_success
+            and bool(self._ticket_object)
+            and self.ticket_failure_for(self.ticket_type, self.ticket_id)
+            is None
+        )
 
     @property
     def icon(self) -> str:
@@ -335,7 +346,11 @@ class PikComfortTicketSensor(BasePikComfortEntity, SensorEntity):
     def native_value(self) -> Optional[str]:
         ticket_object = self._ticket_object
 
-        if ticket_object is None:
+        if (
+            ticket_object is None
+            or self.ticket_failure_for(self.ticket_type, self.ticket_id)
+            is not None
+        ):
             return None
 
         return ticket_object.status.name.lower()
@@ -344,7 +359,11 @@ class PikComfortTicketSensor(BasePikComfortEntity, SensorEntity):
     def extra_state_attributes(self) -> Mapping[str, Any]:
         ticket_object = self._ticket_object
 
-        if ticket_object is None:
+        if (
+            ticket_object is None
+            or self.ticket_failure_for(self.ticket_type, self.ticket_id)
+            is not None
+        ):
             return {}
 
         account_object = self.account_object

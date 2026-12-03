@@ -8,12 +8,17 @@ from typing import Final
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
-from custom_components.pik_comfort.api import MeterFailure, PikComfortMeter
+from custom_components.pik_comfort.api import (
+    MeterFailure,
+    PikComfortMeter,
+    TicketFailure,
+)
 from custom_components.pik_comfort.const import DOMAIN
 from custom_components.pik_comfort.runtime import PikComfortConfigEntry
 
 UNKNOWN_METER_UNIT_ISSUE: Final = "unknown_meter_unit"
 MALFORMED_METER_ISSUE: Final = "malformed_meter"
+MALFORMED_TICKET_ISSUE: Final = "malformed_ticket"
 
 
 def _issue_id(
@@ -34,6 +39,13 @@ def malformed_meter_issue_id(
 ) -> str:
     """Return the stable issue id for one failed meter identity."""
     return _issue_id(MALFORMED_METER_ISSUE, config_entry, key)
+
+
+def malformed_ticket_issue_id(
+    config_entry: PikComfortConfigEntry, key: str
+) -> str:
+    """Return the stable issue id for one failed ticket identity."""
+    return _issue_id(MALFORMED_TICKET_ISSUE, config_entry, key)
 
 
 def _owned_issues(
@@ -119,6 +131,42 @@ def async_reconcile_malformed_meter_issues(
 
     for issue in _owned_issues(
         hass, config_entry, MALFORMED_METER_ISSUE
+    ).values():
+        if issue.issue_id not in expected:
+            ir.async_delete_issue(hass, DOMAIN, issue.issue_id)
+
+
+def async_reconcile_malformed_ticket_issues(
+    hass: HomeAssistant,
+    config_entry: PikComfortConfigEntry,
+    failures: Iterable[TicketFailure],
+) -> None:
+    """Keep one bounded warning per ticket that failed to parse.
+
+    Recovery or an authoritative disappearance removes the issue. Repeating a
+    refresh with the same failure reuses the same issue id, so issues do not
+    accumulate.
+    """
+    expected: set[str] = set()
+    for failure in failures:
+        issue_id = malformed_ticket_issue_id(config_entry, failure.key)
+        expected.add(issue_id)
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            config_entry_id=config_entry.entry_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=MALFORMED_TICKET_ISSUE,
+            translation_placeholders={
+                "ticket": failure.ticket_id or failure.label or failure.key,
+                "error": failure.error,
+            },
+        )
+
+    for issue in _owned_issues(
+        hass, config_entry, MALFORMED_TICKET_ISSUE
     ).values():
         if issue.issue_id not in expected:
             ir.async_delete_issue(hass, DOMAIN, issue.issue_id)

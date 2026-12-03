@@ -72,6 +72,41 @@ def _meter_binary_unique_id(meter_id: str) -> str:
     return f"{FakePikCloud.PHONE}__meter__meter__{meter_id}"
 
 
+def _ticket_unique_id(ticket_id: str, ticket_type: str = "ticket") -> str:
+    return f"{FakePikCloud.PHONE}__ticket__{ticket_type}__{ticket_id}"
+
+
+def _add_ticket(
+    pik_cloud: FakePikCloud,
+    ticket_id: str,
+    number: str,
+    status: int = 200,
+) -> dict:
+    ticket = copy.deepcopy(pik_cloud.account_data["tickets"][0])
+    ticket.update({"_uid": ticket_id, "number": number, "status": status})
+    pik_cloud.account_data["tickets"].append(ticket)
+    return ticket
+
+
+TICKET_READING_ATTRIBUTES = {
+    "number",
+    "description",
+    "created",
+    "updated",
+    "last_status_changed",
+    "is_viewed",
+    "is_commentable",
+    "is_liked",
+    "comments_count",
+    "attachments_count",
+    "id",
+    "type",
+    "account_id",
+    "account_type",
+    "account_number",
+}
+
+
 def _set_tariff(pik_cloud: FakePikCloud, **changes) -> None:
     pik_cloud.account_data["meters"][0]["tariffs"][0].update(changes)
 
@@ -652,6 +687,280 @@ async def test_incomplete_meters_section_does_not_delete_entities(
     assert hass.states.get(first_tariff_id).state == "5.0"
     assert hass.states.get(second_tariff_id).state == "7.0"
     assert hass.states.get(first_binary_id).state != "unavailable"
+
+
+async def test_malformed_ticket_is_isolated_and_recovers(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """One bad ticket does not block other tickets or fail the snapshot."""
+    _add_ticket(pik_cloud, "ticket-0002", "T-2", status=201)
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    first_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+    second_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0002")
+    )
+
+    # Break one ticket and update another one in the same snapshot.
+    pik_cloud.account_data["tickets"][0].pop("number")
+    pik_cloud.account_data["tickets"][1]["status"] = 202
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(second_id).state == "completed"
+
+    first_state = hass.states.get(first_id)
+    assert first_state is not None
+    assert first_state.state == "unavailable"
+    assert TICKET_READING_ATTRIBUTES.isdisjoint(first_state.attributes)
+
+    first_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortTicketSensor
+        ]
+        if entity.ticket_id == "ticket-0001"
+    )
+    assert first_entity.available is False
+    assert first_entity.native_value is None
+    assert first_entity.extra_state_attributes == {}
+
+    # The failed ticket keeps its entity for identity and reconciliation.
+    assert _ticket_unique_id("ticket-0001") in _registered_unique_ids(
+        hass, mock_config_entry
+    )
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_ticket"
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert issue.is_fixable is False
+    assert issue.translation_placeholders["ticket"] == "ticket-0001"
+    assert "number" in issue.translation_placeholders["error"]
+    issue_id = issue.issue_id
+
+    english = await translation.async_get_translations(
+        hass, "en", "issues", {"pik_comfort"}
+    )
+    russian = await translation.async_get_translations(
+        hass, "ru", "issues", {"pik_comfort"}
+    )
+    title_key = "component.pik_comfort.issues.malformed_ticket.title"
+    description_key = (
+        "component.pik_comfort.issues.malformed_ticket.description"
+    )
+    assert english[title_key]
+    assert "{ticket}" in english[description_key]
+    assert russian[title_key]
+    assert "{ticket}" in russian[description_key]
+
+    # Repeating the same failure must not duplicate the repair.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert set(_owned_issues(hass, mock_config_entry)) == {issue_id}
+
+    # Recovery clears the repair and restores the entity.
+    pik_cloud.account_data["tickets"][0]["number"] = "T-1"
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert _owned_issues(hass, mock_config_entry) == {}
+    assert hass.states.get(first_id).state == "received"
+    assert hass.states.get(second_id).state == "completed"
+
+    # An authoritative snapshot without the ticket removes it and its issue.
+    pik_cloud.account_data["tickets"].pop(0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert _owned_issues(hass, mock_config_entry) == {}
+    assert all(
+        entity.ticket_id != "ticket-0001"
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortTicketSensor
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "fragment"),
+    [
+        ("status", 999, "status"),
+        ("created", "not-a-date", "created"),
+        ("is_viewed", "yes", "is_viewed"),
+        ("is_commentable", 1, "is_commentable"),
+        ("comments", "not-a-list", "comments"),
+        ("attachments", "not-a-list", "attachments"),
+        # A nested comment or attachment fails the whole ticket atomically.
+        ("comments", [{"_type": "comment", "_uid": "comment-0001"}], "attachments"),
+        ("attachments", [{"uid": "attachment-0001"}], "created"),
+    ],
+)
+async def test_invalid_ticket_values_are_isolated(
+    hass, pik_cloud, mock_config_entry, field, value, fragment
+) -> None:
+    """Invalid ticket values fail only that ticket before entities use them."""
+    _add_ticket(pik_cloud, "ticket-0002", "T-2", status=201)
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    first_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+    second_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0002")
+    )
+
+    pik_cloud.account_data["tickets"][0][field] = value
+    pik_cloud.account_data["tickets"][1]["status"] = 202
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(second_id).state == "completed"
+
+    first_state = hass.states.get(first_id)
+    assert first_state is not None
+    assert first_state.state == "unavailable"
+    assert TICKET_READING_ATTRIBUTES.isdisjoint(first_state.attributes)
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_ticket"
+    assert issue.translation_placeholders["ticket"] == "ticket-0001"
+    assert fragment in issue.translation_placeholders["error"]
+
+
+async def test_malformed_new_ticket_does_not_block_valid_additions(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """A bad new ticket is reported without blocking a valid new ticket."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    malformed = copy.deepcopy(pik_cloud.account_data["tickets"][0])
+    malformed.update({"_uid": "ticket-0003", "number": "T-3"})
+    malformed.pop("created")
+
+    valid = copy.deepcopy(pik_cloud.account_data["tickets"][0])
+    valid.update({"_uid": "ticket-0004", "number": "T-4", "status": 201})
+    pik_cloud.account_data["tickets"].extend([malformed, valid])
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    registered = _registered_unique_ids(hass, mock_config_entry)
+    assert _ticket_unique_id("ticket-0004") in registered
+    assert _ticket_unique_id("ticket-0003") not in registered
+
+    valid_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0004")
+    )
+    assert hass.states.get(valid_id).state == "processing"
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_ticket"
+    assert issue.translation_placeholders["ticket"] == "ticket-0003"
+    assert "created" in issue.translation_placeholders["error"]
+
+
+async def test_incomplete_tickets_section_does_not_delete_entities(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """An unconfirmed tickets section keeps entities but hides stale data."""
+    _add_ticket(pik_cloud, "ticket-0002", "T-2", status=201)
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+    valid_tickets = copy.deepcopy(pik_cloud.account_data["tickets"])
+    unique_ids = {
+        _ticket_unique_id("ticket-0001"),
+        _ticket_unique_id("ticket-0002"),
+    }
+    assert unique_ids <= _registered_unique_ids(hass, mock_config_entry)
+
+    first_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0001")
+    )
+    second_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _ticket_unique_id("ticket-0002")
+    )
+
+    # No usable identity: the item cannot be reconciled or deleted safely.
+    pik_cloud.account_data["tickets"] = [{"_type": "ticket"}]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert unique_ids <= _registered_unique_ids(hass, mock_config_entry)
+
+    for entity_id in (first_id, second_id):
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == "unavailable"
+        assert TICKET_READING_ATTRIBUTES.isdisjoint(state.attributes)
+
+    for entity in mock_config_entry.runtime_data.entities[
+        PikComfortTicketSensor
+    ]:
+        assert entity.native_value is None
+        assert entity.extra_state_attributes == {}
+
+    issues = list(_owned_issues(hass, mock_config_entry).values())
+    assert len(issues) == 3
+    assert all(issue.translation_key == "malformed_ticket" for issue in issues)
+    assert {
+        issue.translation_placeholders["ticket"] for issue in issues
+    } == {"item-0", "ticket-0001", "ticket-0002"}
+    assert any(
+        "incomplete response" in issue.translation_placeholders["error"]
+        for issue in issues
+    )
+
+    # A later complete valid section confirms the survivors and clears repairs.
+    pik_cloud.account_data["tickets"] = valid_tickets
+    pik_cloud.account_data["tickets"][1]["status"] = 202
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert _owned_issues(hass, mock_config_entry) == {}
+    assert hass.states.get(first_id).state == "received"
+    assert hass.states.get(second_id).state == "completed"
+
+
+async def test_unload_removes_malformed_ticket_issue(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """Unloading the entry cleans up ticket repairs as well."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    pik_cloud.account_data["tickets"][0].pop("number")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue_id = next(iter(issues))
+
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = ir.async_get(hass)
+    assert (DOMAIN, issue_id) not in registry.issues
 
 
 async def test_attributes_expose_user_value(
