@@ -13,6 +13,7 @@ from typing import (
     Iterable,
     List,
     Mapping,
+    NamedTuple,
     Optional,
     Set,
     Tuple,
@@ -35,6 +36,88 @@ DEFAULT_VERSION_NAME: Final = "1.10.0"
 DEFAULT_VERSION_CODE: Final = 81
 
 MOSCOW_TIMEZONE: Final = timezone("Europe/Moscow")
+
+# A meter is parsed as one atomic unit. These are the data-shape errors the
+# cloud payload can cause; programming errors are intentionally not swallowed.
+METER_PARSE_ERRORS: Final = (
+    KeyError,
+    TypeError,
+    ValueError,
+    AssertionError,
+    IndexError,
+)
+
+MAX_METER_ERROR_LENGTH: Final = 200
+UNCONFIRMED_METER_ERROR: Final = (
+    "meter could not be confirmed in an incomplete response"
+)
+
+
+class MeterFailure(NamedTuple):
+    """Structured failure metadata for one meter in a dashboard snapshot."""
+
+    key: str
+    meter_id: Optional[str]
+    meter_type: Optional[str]
+    error: str
+    label: Optional[str] = None
+
+
+def meter_failure_key(meter_type: str, meter_id: str) -> str:
+    """Return the stable key that identifies one meter across refreshes."""
+    return f"{meter_type}:{meter_id}"
+
+
+def _meter_identity(item_data: Any) -> Optional[Tuple[str, str]]:
+    """Return ``(meter_id, meter_type)`` when an item can be reconciled."""
+    if not isinstance(item_data, Mapping):
+        return None
+
+    meter_id = item_data.get("_uid")
+    meter_type = item_data.get("_type")
+    if not isinstance(meter_id, str) or not meter_id:
+        return None
+    if not isinstance(meter_type, str) or not meter_type:
+        return None
+
+    return meter_id, meter_type
+
+
+def _format_meter_error(error: BaseException) -> str:
+    """Describe a parse error without embedding unbounded payload content."""
+    if isinstance(error, KeyError) and error.args:
+        message = f"missing required field {error.args[0]!r}"
+    elif isinstance(error, AssertionError):
+        message = f"invalid meter data: {error}"
+    else:
+        message = f"{type(error).__name__}: {error}"
+    return message[:MAX_METER_ERROR_LENGTH]
+
+
+def _identity_failure(
+    index: int, item_data: Any, account_type: str, account_id: str
+) -> MeterFailure:
+    """Build a bounded failure record for an item without usable identity."""
+    key = f"unidentified:{account_type}:{account_id}:{index}"
+    label = f"item-{index}"
+    if not isinstance(item_data, Mapping):
+        error = f"meter item {index} is not an object"
+    else:
+        missing = [
+            field
+            for field in ("_uid", "_type")
+            if not isinstance(item_data.get(field), str)
+            or not item_data.get(field)
+        ]
+        error = "missing required identity: " + ", ".join(missing)
+
+    return MeterFailure(
+        key=key,
+        meter_id=None,
+        meter_type=None,
+        error=error,
+        label=label,
+    )
 
 
 def get_random_device_name() -> str:
@@ -651,6 +734,13 @@ class PikComfortAccount(_BaseIdentifiableModel):
     notifications: List[Mapping[str, Any]] = attr.ib()
     tickets: List["PikComfortTicket"] = attr.ib()
     insurance: Optional[Mapping[str, Any]] = attr.ib(default=None)
+    meter_failures: Dict[str, MeterFailure] = attr.ib(factory=dict)
+
+    def meter_failure(
+        self, meter_type: str, meter_id: str
+    ) -> Optional[MeterFailure]:
+        """Return the failure recorded for a meter in the latest snapshot."""
+        return self.meter_failures.get(meter_failure_key(meter_type, meter_id))
 
     @property
     def last_payment(self) -> Optional["PikComfortPayment"]:
@@ -722,7 +812,14 @@ class PikComfortAccount(_BaseIdentifiableModel):
         receipts = await PikComfortReceipt.create_from_json_list(
             json_data["receipts"], api_object
         )
-        meters = await PikComfortMeter.create_from_json_list(json_data["meters"], api_object)
+        meters, meter_failures = (
+            await PikComfortMeter.create_from_json_list_resilient(
+                json_data["meters"],
+                api_object,
+                json_data["_type"],
+                json_data["_uid"],
+            )
+        )
         payments = await PikComfortPayment.create_from_json_list(
             json_data["payments"], api_object
         )
@@ -772,7 +869,86 @@ class PikComfortAccount(_BaseIdentifiableModel):
             payments=payments,
             notifications=notifications,
             insurance=insurance,
+            meter_failures=meter_failures,
         )
+
+    async def _async_update_meters(
+        self, json_data_list: Iterable[Mapping[str, Any]]
+    ) -> None:
+        """Rebuild meters atomically, isolating a malformed meter."""
+        existing_by_key: Dict[Tuple[str, str], PikComfortMeter] = {
+            (meter.type, meter.id): meter for meter in self.meters
+        }
+        candidates: List[PikComfortMeter] = []
+        failures: Dict[str, MeterFailure] = {}
+        previous_failures = self.meter_failures
+        matched: Set[Tuple[str, str]] = set()
+        seen_keys: Set[str] = set()
+        section_is_complete = True
+
+        for index, item_data in enumerate(json_data_list):
+            identity = _meter_identity(item_data)
+            if identity is None:
+                section_is_complete = False
+                failure = _identity_failure(
+                    index, item_data, self.type, self.id
+                )
+                failures[failure.key] = failure
+                continue
+
+            meter_id, meter_type = identity
+            identity_key = (meter_type, meter_id)
+            key = meter_failure_key(meter_type, meter_id)
+            seen_keys.add(key)
+            existing = existing_by_key.get(identity_key)
+
+            try:
+                # Build a fresh candidate instead of mutating the old object,
+                # so a partial failure cannot leave mixed old/new readings.
+                candidate = await PikComfortMeter.create_from_json(
+                    item_data, self.api
+                )
+            except METER_PARSE_ERRORS as error:
+                section_is_complete = False
+                failures[key] = MeterFailure(
+                    key=key,
+                    meter_id=meter_id,
+                    meter_type=meter_type,
+                    error=_format_meter_error(error),
+                )
+                if existing is not None:
+                    candidates.append(existing)
+                    matched.add(identity_key)
+            else:
+                candidates.append(candidate)
+                matched.add(identity_key)
+
+        if not section_is_complete:
+            # An incomplete section is not authoritative for deletion: an old
+            # meter absent from the parsed subset may belong to a bad item.
+            for identity_key, existing in existing_by_key.items():
+                if identity_key not in matched:
+                    candidates.append(existing)
+                    key = meter_failure_key(*identity_key)
+                    failures[key] = previous_failures.get(
+                        key,
+                        MeterFailure(
+                            key=key,
+                            meter_id=existing.id,
+                            meter_type=existing.type,
+                            error=UNCONFIRMED_METER_ERROR,
+                        ),
+                    )
+
+            # A failed identity absent from a non-authoritative section is not
+            # proven to have disappeared, so keep its repair until a complete
+            # snapshot can clear it.
+            for key, previous in previous_failures.items():
+                if key not in seen_keys and key not in failures:
+                    failures[key] = previous
+
+        self.meters = candidates
+        self.meter_failures = failures
 
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.id == json_data["_uid"], "UID does not match"
@@ -782,9 +958,7 @@ class PikComfortAccount(_BaseIdentifiableModel):
         await self.building.update_from_json(json_data["building"])
         await self.premise.update_from_json(json_data["premise"])
 
-        await PikComfortMeter.update_list_with_models(
-            self.meters, json_data["meters"], self.api
-        )
+        await self._async_update_meters(json_data["meters"])
         await PikComfortPayment.update_list_with_models(
             self.payments, json_data["payments"], self.api
         )
@@ -1436,6 +1610,30 @@ class PikComfortMeter(_BaseIdentifiableModel):
     def resource_type(self) -> MeterResourceType:
         return MeterResourceType(self.resource_type_id)
 
+    def _validate(self) -> None:
+        """Reject values that entity properties would fail on later."""
+        if not isinstance(self.unit_name, str) or not self.unit_name:
+            raise ValueError("unit_name must be a non-empty string")
+        if not isinstance(self.is_auto, bool):
+            raise ValueError("is_auto must be a boolean")
+        if not isinstance(self.has_user_readings, bool):
+            raise ValueError("has_user_readings must be a boolean")
+        if isinstance(self.resource_type_id, bool) or not isinstance(
+            self.resource_type_id, int
+        ):
+            raise ValueError("resource_type must be an integer")
+
+        for tariff in self.tariffs:
+            if isinstance(tariff.type, bool) or not isinstance(
+                tariff.type, int
+            ):
+                raise ValueError("tariff type must be an integer")
+            if tariff.value is not None and (
+                isinstance(tariff.value, bool)
+                or not isinstance(tariff.value, (int, float))
+            ):
+                raise ValueError("tariff value must be numeric or null")
+
     @classmethod
     async def create_from_json(cls, json_data: Mapping[str, Any], api_object: PikComfortAPI):
         tariffs = await Tariff.create_from_json_list(json_data["tariffs"], api_object)
@@ -1446,7 +1644,7 @@ class PikComfortMeter(_BaseIdentifiableModel):
             else None
         )
 
-        return cls(
+        meter = cls(
             api=api_object,
             id=json_data["_uid"],
             type=json_data["_type"],
@@ -1464,6 +1662,51 @@ class PikComfortMeter(_BaseIdentifiableModel):
             tariffs=tariffs,
             date_next_recalibration=date_next_recalibration,
         )
+        meter._validate()
+        return meter
+
+    @classmethod
+    async def create_from_json_list_resilient(
+        cls,
+        json_data_list: Iterable[Mapping[str, Any]],
+        api_object: PikComfortAPI,
+        account_type: str,
+        account_id: str,
+    ) -> Tuple[List["PikComfortMeter"], Dict[str, MeterFailure]]:
+        """Build meters one by one, reporting malformed items instead of raising.
+
+        A meter is a single atomic unit: if any required part, including a
+        tariff, cannot be parsed, no object is produced for it. Items without
+        usable identity are reported under an account-scoped, bounded key.
+        """
+        meters: List[PikComfortMeter] = []
+        failures: Dict[str, MeterFailure] = {}
+
+        for index, item_data in enumerate(json_data_list):
+            identity = _meter_identity(item_data)
+            if identity is None:
+                failure = _identity_failure(
+                    index, item_data, account_type, account_id
+                )
+                failures[failure.key] = failure
+                continue
+
+            meter_id, meter_type = identity
+            key = meter_failure_key(meter_type, meter_id)
+
+            try:
+                meter = await cls.create_from_json(item_data, api_object)
+            except METER_PARSE_ERRORS as error:
+                failures[key] = MeterFailure(
+                    key=key,
+                    meter_id=meter_id,
+                    meter_type=meter_type,
+                    error=_format_meter_error(error),
+                )
+            else:
+                meters.append(meter)
+
+        return meters, failures
 
     async def update_from_json(self, json_data: Mapping[str, Any]) -> None:
         assert self.id == json_data["_uid"], "UID does not match"

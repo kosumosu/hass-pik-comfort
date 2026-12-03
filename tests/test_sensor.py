@@ -12,6 +12,7 @@ from homeassistant.helpers import translation
 
 from .fake_cloud import FakePikCloud
 
+from custom_components.pik_comfort.api import _identity_failure
 from custom_components.pik_comfort.binary_sensor import PikComfortMeterSensor
 from custom_components.pik_comfort.const import DOMAIN
 from custom_components.pik_comfort.sensor import (
@@ -53,6 +54,24 @@ def _owned_issues(hass: HomeAssistant, entry) -> dict[str, object]:
     }
 
 
+def _registered_unique_ids(hass: HomeAssistant, entry) -> set[str]:
+    registry = er.async_get(hass)
+    return {
+        item.unique_id
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+
+
+def _meter_tariff_unique_id(meter_id: str, tariff_type: int = 1) -> str:
+    return (
+        f"{FakePikCloud.PHONE}__meter_tariff__{meter_id}__{tariff_type}"
+    )
+
+
+def _meter_binary_unique_id(meter_id: str) -> str:
+    return f"{FakePikCloud.PHONE}__meter__meter__{meter_id}"
+
+
 def _set_tariff(pik_cloud: FakePikCloud, **changes) -> None:
     pik_cloud.account_data["meters"][0]["tariffs"][0].update(changes)
 
@@ -60,6 +79,17 @@ def _set_tariff(pik_cloud: FakePikCloud, **changes) -> None:
 async def _tariff_state(hass, pik_cloud, entry):
     await _setup_entry(hass, entry)
     return hass.states.get(_entity_id(hass, entry))
+
+
+def test_unidentified_meter_failure_keys_are_account_scoped() -> None:
+    """Two accounts cannot collapse their unidentified items into one issue."""
+    first = _identity_failure(0, {"_type": "meter"}, "account", "account-0001")
+    second = _identity_failure(0, {"_type": "meter"}, "account", "account-0002")
+
+    assert first.label == second.label == "item-0"
+    assert first.key != second.key
+    assert "account-0001" in first.key
+    assert "account-0002" in second.key
 
 
 async def test_zero_reading_is_available(hass, pik_cloud, mock_config_entry) -> None:
@@ -301,6 +331,327 @@ async def test_unload_removes_only_owned_unit_issues(
     registry = ir.async_get(hass)
     assert (DOMAIN, issue_id) not in registry.issues
     assert ("other_integration", "foreign_issue") in registry.issues
+
+
+async def test_malformed_meter_is_isolated_and_recovers(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """One bad meter does not fail the account or other meters."""
+    second_meter = copy.deepcopy(pik_cloud.account_data["meters"][0])
+    second_meter["_uid"] = "meter-0002"
+    second_meter["factory_number"] = "00000002"
+    second_meter["tariffs"][0]["value"] = 7.0
+    pik_cloud.account_data["meters"].append(second_meter)
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    first_tariff_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_tariff_unique_id("meter-0001")
+    )
+    first_binary_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_binary_unique_id("meter-0001")
+    )
+    second_tariff_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_tariff_unique_id("meter-0002")
+    )
+    second_binary_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_binary_unique_id("meter-0002")
+    )
+    ticket_id = _entity_id_for_unique_id(
+        hass,
+        mock_config_entry,
+        f"{FakePikCloud.PHONE}__ticket__ticket__ticket-0001",
+    )
+
+    # Break one meter and update an unrelated entity in the same snapshot.
+    pik_cloud.account_data["meters"][0].pop("factory_number")
+    pik_cloud.account_data["tickets"][0]["status"] = 202
+    _set_tariff(pik_cloud, value=8.0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(ticket_id).state == "completed"
+    assert hass.states.get(second_tariff_id).state == "7.0"
+    assert hass.states.get(second_binary_id).state != "unavailable"
+
+    # The failed meter keeps its entities but publishes no reading.
+    first_tariff_state = hass.states.get(first_tariff_id)
+    assert first_tariff_state is not None
+    assert first_tariff_state.state == "unavailable"
+    assert {
+        "type",
+        "value",
+        "user_value",
+        "user_value_created",
+        "user_value_updated",
+    }.isdisjoint(first_tariff_state.attributes)
+
+    first_tariff_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortMeterTariffSensor
+        ]
+        if entity.meter_id == "meter-0001"
+    )
+    assert first_tariff_entity.extra_state_attributes == {}
+
+    first_binary_state = hass.states.get(first_binary_id)
+    assert first_binary_state is not None
+    assert first_binary_state.state == "unavailable"
+
+    first_binary_entity = next(
+        entity
+        for entity in mock_config_entry.runtime_data.entities[
+            PikComfortMeterSensor
+        ]
+        if entity.meter_id == "meter-0001"
+    )
+    assert {
+        "tariff_1_value",
+        "tariff_1_monthly_average",
+        "tariff_1_submitted_value",
+        "tariff_1_submitted_at",
+    }.isdisjoint(first_binary_entity.extra_state_attributes)
+
+    # Failed entities stay registered for identity and reconciliation.
+    registered = _registered_unique_ids(hass, mock_config_entry)
+    assert {
+        _meter_tariff_unique_id("meter-0001"),
+        _meter_binary_unique_id("meter-0001"),
+        _meter_tariff_unique_id("meter-0002"),
+        _meter_binary_unique_id("meter-0002"),
+    } <= registered
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_meter"
+    assert issue.translation_placeholders["meter"] == "meter-0001"
+    assert "factory_number" in issue.translation_placeholders["error"]
+
+    # Repeated refreshes do not duplicate the issue.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(_owned_issues(hass, mock_config_entry)) == 1
+
+    # Recovery replaces the failed object and restores both entities.
+    pik_cloud.account_data["meters"][0]["factory_number"] = "00000001"
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert _owned_issues(hass, mock_config_entry) == {}
+    assert hass.states.get(first_tariff_id).state == "8.0"
+    assert hass.states.get(first_binary_id).state != "unavailable"
+
+
+async def test_malformed_new_meter_does_not_block_other_additions(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """A bad new meter is reported without blocking a valid new meter."""
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    malformed = copy.deepcopy(pik_cloud.account_data["meters"][0])
+    malformed["_uid"] = "meter-0003"
+    malformed["factory_number"] = "00000003"
+    malformed["tariffs"][0].pop("value")
+
+    valid = copy.deepcopy(pik_cloud.account_data["meters"][0])
+    valid["_uid"] = "meter-0004"
+    valid["factory_number"] = "00000004"
+    valid["tariffs"][0]["value"] = 9.0
+    pik_cloud.account_data["meters"].extend([malformed, valid])
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    registered = _registered_unique_ids(hass, mock_config_entry)
+    assert _meter_tariff_unique_id("meter-0004") in registered
+    assert _meter_binary_unique_id("meter-0004") in registered
+    assert _meter_tariff_unique_id("meter-0003") not in registered
+    assert _meter_binary_unique_id("meter-0003") not in registered
+
+    valid_tariff_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_tariff_unique_id("meter-0004")
+    )
+    assert hass.states.get(valid_tariff_id).state == "9.0"
+    assert hass.states.get(_entity_id(hass, mock_config_entry)).state == "123.45"
+
+    issue = next(iter(_owned_issues(hass, mock_config_entry).values()))
+    assert issue.translation_key == "malformed_meter"
+    assert issue.translation_placeholders["meter"] == "meter-0003"
+    assert "value" in issue.translation_placeholders["error"]
+
+
+@pytest.mark.parametrize(
+    ("location", "field", "value"),
+    [
+        ("meter", "unit_name", []),
+        ("meter", "is_auto", "yes"),
+        ("meter", "has_user_readings", 1),
+        ("meter", "resource_type", True),
+        ("tariff", "type", True),
+        ("tariff", "value", "bad"),
+    ],
+)
+async def test_invalid_meter_types_are_isolated(
+    hass, pik_cloud, mock_config_entry, location, field, value
+) -> None:
+    """Invalid values fail only their own meter instead of the refresh."""
+    second_meter = copy.deepcopy(pik_cloud.account_data["meters"][0])
+    second_meter["_uid"] = "meter-0002"
+    second_meter["factory_number"] = "00000002"
+    second_meter["tariffs"][0]["value"] = 7.0
+    pik_cloud.account_data["meters"].append(second_meter)
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    first_tariff_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_tariff_unique_id("meter-0001")
+    )
+    first_binary_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_binary_unique_id("meter-0001")
+    )
+    second_tariff_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_tariff_unique_id("meter-0002")
+    )
+
+    if location == "meter":
+        pik_cloud.account_data["meters"][0][field] = value
+    else:
+        pik_cloud.account_data["meters"][0]["tariffs"][0][field] = value
+    pik_cloud.account_data["meters"][1]["tariffs"][0]["value"] = 9.0
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert hass.states.get(second_tariff_id).state == "9.0"
+
+    first_tariff_state = hass.states.get(first_tariff_id)
+    assert first_tariff_state is not None
+    assert first_tariff_state.state == "unavailable"
+    assert {
+        "type",
+        "value",
+        "user_value",
+        "user_value_created",
+        "user_value_updated",
+    }.isdisjoint(first_tariff_state.attributes)
+    assert hass.states.get(first_binary_id).state == "unavailable"
+
+    issues = _owned_issues(hass, mock_config_entry)
+    assert len(issues) == 1
+    issue = next(iter(issues.values()))
+    assert issue.translation_key == "malformed_meter"
+    assert issue.translation_placeholders["meter"] == "meter-0001"
+    assert field in issue.translation_placeholders["error"]
+
+
+async def test_incomplete_meters_section_does_not_delete_entities(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """An unconfirmed section keeps entities but hides stale readings."""
+    second_meter = copy.deepcopy(pik_cloud.account_data["meters"][0])
+    second_meter["_uid"] = "meter-0002"
+    second_meter["factory_number"] = "00000002"
+    second_meter["tariffs"][0]["value"] = 7.0
+    pik_cloud.account_data["meters"].append(second_meter)
+    valid_meters = copy.deepcopy(pik_cloud.account_data["meters"])
+
+    await _setup_entry(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+    unique_ids = {
+        _meter_tariff_unique_id("meter-0001"),
+        _meter_binary_unique_id("meter-0001"),
+        _meter_tariff_unique_id("meter-0002"),
+        _meter_binary_unique_id("meter-0002"),
+    }
+    assert unique_ids <= _registered_unique_ids(hass, mock_config_entry)
+
+    first_tariff_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_tariff_unique_id("meter-0001")
+    )
+    second_tariff_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_tariff_unique_id("meter-0002")
+    )
+    first_binary_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_binary_unique_id("meter-0001")
+    )
+    second_binary_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, _meter_binary_unique_id("meter-0002")
+    )
+
+    # No usable identity: the item cannot be reconciled or deleted safely.
+    pik_cloud.account_data["meters"] = [{"_type": "meter"}]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert unique_ids <= _registered_unique_ids(hass, mock_config_entry)
+
+    for entity_id in (first_tariff_id, second_tariff_id):
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == "unavailable"
+        assert {
+            "type",
+            "value",
+            "user_value",
+            "user_value_created",
+            "user_value_updated",
+        }.isdisjoint(state.attributes)
+
+    for entity_id in (first_binary_id, second_binary_id):
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == "unavailable"
+
+    # The entity properties themselves must not expose stale readings either.
+    for entity in mock_config_entry.runtime_data.entities[
+        PikComfortMeterTariffSensor
+    ]:
+        if entity.meter_id in {"meter-0001", "meter-0002"}:
+            assert entity.extra_state_attributes == {}
+
+    for entity in mock_config_entry.runtime_data.entities[
+        PikComfortMeterSensor
+    ]:
+        if entity.meter_id in {"meter-0001", "meter-0002"}:
+            assert {
+                "tariff_1_value",
+                "tariff_1_monthly_average",
+                "tariff_1_submitted_value",
+                "tariff_1_submitted_at",
+            }.isdisjoint(entity.extra_state_attributes)
+
+    issues = list(_owned_issues(hass, mock_config_entry).values())
+    assert len(issues) == 3
+    assert all(issue.translation_key == "malformed_meter" for issue in issues)
+    assert {
+        issue.translation_placeholders["meter"] for issue in issues
+    } == {"item-0", "meter-0001", "meter-0002"}
+    assert any(
+        "incomplete response" in issue.translation_placeholders["error"]
+        for issue in issues
+    )
+
+    # A later complete valid section confirms both meters and clears repairs.
+    pik_cloud.account_data["meters"] = valid_meters
+    pik_cloud.account_data["meters"][0]["tariffs"][0]["value"] = 5.0
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert _owned_issues(hass, mock_config_entry) == {}
+    assert hass.states.get(first_tariff_id).state == "5.0"
+    assert hass.states.get(second_tariff_id).state == "7.0"
+    assert hass.states.get(first_binary_id).state != "unavailable"
 
 
 async def test_attributes_expose_user_value(

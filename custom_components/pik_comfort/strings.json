@@ -137,6 +137,10 @@
         "unknown_meter_unit": {
             "title": "Unsupported unit for meter {meter}",
             "description": "The meter {meter} reports the unit \"{unit}\", which PIK Comfort does not recognize. Its readings are hidden because converting them could be unsafe. The sensor will become available again when the unit is recognized or reported correctly."
+        },
+        "malformed_meter": {
+            "title": "Malformed data for meter {meter}",
+            "description": "PIK Comfort could not read the data for meter {meter}: {error}. Its readings are hidden until a complete update is received. Other meters and entities continue to update normally."
         }
     },
     "title": "PIK Comfort"

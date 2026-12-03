@@ -188,6 +188,16 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
         return None
 
     @property
+    def available(self) -> bool:
+        meter_object = self.meter_object
+        return (
+            self.coordinator.last_update_success
+            and meter_object is not None
+            and self.meter_failure_for(meter_object.type, meter_object.id)
+            is None
+        )
+
+    @property
     @final
     def name(self) -> str:
         meter_object = self.meter_object
@@ -224,7 +234,11 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
     @final
     def is_on(self) -> bool | None:
         meter_object = self.meter_object
-        return None if meter_object is None else (meter_object.is_auto or meter_object.has_user_readings)
+        if meter_object is None:
+            return None
+        if self.meter_failure_for(meter_object.type, meter_object.id) is not None:
+            return None
+        return meter_object.is_auto or meter_object.has_user_readings
 
     @property
     @final
@@ -233,6 +247,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
         if meter_object is None:
             return {}
 
+        failure = self.meter_failure_for(meter_object.type, meter_object.id)
         attributes = {
             "has_user_readings": meter_object.has_user_readings,
             "factory_number": meter_object.factory_number,
@@ -240,7 +255,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
             "resource_type": meter_object.resource_type.name.lower(),
         }
 
-        if unit_details(meter_object.unit_name) is not None:
+        if failure is None and unit_details(meter_object.unit_name) is not None:
             for tariff in sorted(meter_object.tariffs, key=lambda x: x.type):
                 for key, value in {
                     "value": tariff.value,

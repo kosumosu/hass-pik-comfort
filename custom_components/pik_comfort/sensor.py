@@ -23,7 +23,10 @@ from custom_components.pik_comfort.api import (
 
 )
 from custom_components.pik_comfort.const import ATTRIBUTION
-from custom_components.pik_comfort.issues import async_reconcile_unknown_unit_issues
+from custom_components.pik_comfort.issues import (
+    async_reconcile_malformed_meter_issues,
+    async_reconcile_unknown_unit_issues,
+)
 from custom_components.pik_comfort.runtime import PikComfortConfigEntry
 from custom_components.pik_comfort.units import unit_details
 
@@ -40,6 +43,7 @@ async def async_process_update(
     new_entities = []
     remove_tasks = []
     unknown_unit_meters = []
+    meter_failures = []
 
     # Retrieve entities with their types
     entities: Dict[
@@ -67,6 +71,8 @@ async def async_process_update(
 
     # Process accounts
     for account in info.accounts:
+        meter_failures.extend(account.meter_failures.values())
+
         # Process last payment per account
         account_key = (account.type, account.id)
         existing_entity = None
@@ -120,7 +126,10 @@ async def async_process_update(
 
         # Process meters
         for meter in account.meters:
-            if unit_details(meter.unit_name) is None:
+            if (
+                account.meter_failure(meter.type, meter.id) is None
+                and unit_details(meter.unit_name) is None
+            ):
                 unknown_unit_meters.append(meter)
 
             for tariff in meter.tariffs:
@@ -140,6 +149,9 @@ async def async_process_update(
                     existing_entity.async_schedule_update_ha_state(
                         force_refresh=False)
 
+    async_reconcile_malformed_meter_issues(
+        hass, config_entry, meter_failures
+    )
     async_reconcile_unknown_unit_issues(
         hass, config_entry, unknown_unit_meters
     )
@@ -576,6 +588,7 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
             self.coordinator.last_update_success
             and meter is not None
             and self.tariff_object is not None
+            and self.meter_failure_for(meter.type, meter.id) is None
             and unit_details(meter.unit_name) is not None
         )
 
@@ -585,6 +598,8 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
         meter = self.meter_object
         tariff = self.tariff_object
         if meter is None or tariff is None or tariff.value is None:
+            return None
+        if self.meter_failure_for(meter.type, meter.id) is not None:
             return None
 
         details = unit_details(meter.unit_name)
@@ -622,6 +637,7 @@ class PikComfortMeterTariffSensor(SensorEntity, BasePikComfortEntity):
         if (
             meter is None
             or tariff is None
+            or self.meter_failure_for(meter.type, meter.id) is not None
             or unit_details(meter.unit_name) is None
         ):
             return {}

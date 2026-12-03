@@ -534,10 +534,10 @@ async def async_unload_entry(
 
     if unload_ok:
         from custom_components.pik_comfort.issues import (
-            async_delete_unknown_unit_issues,
+            async_delete_pik_comfort_issues,
         )
 
-        async_delete_unknown_unit_issues(hass, config_entry)
+        async_delete_pik_comfort_issues(hass, config_entry)
         _LOGGER.info(log_prefix + "Интеграция выгружена")
 
     else:

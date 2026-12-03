@@ -16,6 +16,7 @@ from custom_components.pik_comfort.const import (
 )
 from custom_components.pik_comfort.runtime import PikComfortConfigEntry
 from custom_components.pik_comfort.api import (
+    MeterFailure,
     PikComfortAPI,
     PikComfortAccount,
 )
@@ -46,6 +47,15 @@ class BasePikComfortEntity(Entity, ABC):
                 return account
 
         return None
+
+    def meter_failure_for(
+        self, meter_type: str, meter_id: str
+    ) -> Optional[MeterFailure]:
+        """Return the latest parse failure for a meter, if it has one."""
+        account_object = self.account_object
+        if account_object is None:
+            return None
+        return account_object.meter_failure(meter_type, meter_id)
 
     @property
     def device_info(self) -> Dict[str, Any]:
