@@ -101,7 +101,7 @@ def _is_custom_base_url(base_url: Optional[str]) -> bool:
     another backend, and the production URL then becomes a custom address that
     must be stored.
     """
-    return bool(base_url) and base_url != PikComfortAPI.BASE_PIK_URL
+    return bool(base_url) and base_url != PikComfortAPI.BASE_PIK_URL.rstrip("/")
 
 
 def _suggested_base_url(

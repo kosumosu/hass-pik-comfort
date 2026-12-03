@@ -254,6 +254,59 @@ async def test_reconfigure_keeps_base_url(
 
 
 @pytest.mark.fake_cloud
+async def test_reconfigure_default_with_trailing_slash_is_not_pinned(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+):
+    """The normalized default is not pinned when the default has a slash."""
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+
+    await _setup_entry(hass, mock_config_entry)
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", base_url + "/")
+    original_data = dict(mock_config_entry.data)
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_BASE_URL: base_url,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert CONF_BASE_URL not in mock_config_entry.data
+    assert mock_config_entry.data == original_data
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+
+
+@pytest.mark.fake_cloud
+async def test_reconfigure_stores_custom_url_when_default_has_trailing_slash(
+    hass, pik_cloud, mock_config_entry, monkeypatch
+):
+    """A genuinely custom address is still pinned when the default has a slash."""
+    base_url = str(pik_cloud.client.make_url("")).rstrip("/")
+
+    await _setup_entry(hass, mock_config_entry)
+    assert CONF_BASE_URL not in mock_config_entry.data
+    monkeypatch.setattr(PikComfortAPI, "BASE_PIK_URL", "http://default.invalid/")
+
+    result = await _start_reconfigure(hass, mock_config_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_TOKEN: mock_config_entry.data[CONF_TOKEN],
+            CONF_BASE_URL: base_url + "/",
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert mock_config_entry.data[CONF_BASE_URL] == base_url
+
+
+@pytest.mark.fake_cloud
 async def test_reconfigure_stores_custom_base_url(
     hass, pik_cloud, mock_config_entry, monkeypatch
 ):
