@@ -4,6 +4,5 @@
     "zip_release": false,
     "render_readme": true,
     "country": "ru",
-    "homeassistant": "2026.11.0",
-    "iot_class": "Cloud Polling"
+    "homeassistant": "2026.11.0"
 }
