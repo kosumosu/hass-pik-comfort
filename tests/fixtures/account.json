@@ -97,6 +97,22 @@
         "normalized_name": "test_bank",
         "color": "#000000"
       }
+    },
+    {
+      "_uid": "payment-0000",
+      "_type": "payment",
+      "amount": 450.0,
+      "status": 2,
+      "check_url": null,
+      "bank_id": "",
+      "payment_date": "2025-12-10T00:00:00.000000",
+      "payment_type": 1,
+      "payment_point": "Test Bank",
+      "payment_point_details": {
+        "icon_name": "test-bank",
+        "normalized_name": "test_bank",
+        "color": "#000000"
+      }
     }
   ],
   "receipts": [

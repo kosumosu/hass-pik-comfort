@@ -1213,6 +1213,23 @@ async def test_naive_payment_date_is_moscow_local_time(
     )
 
 
+async def test_payment_without_receipt_url_is_valid(
+    hass, pik_cloud, mock_config_entry
+) -> None:
+    """Older cloud payments may have no receipt URL and an empty bank id."""
+    await _setup_entry(hass, mock_config_entry)
+
+    account = mock_config_entry.runtime_data.coordinator.api_object.info.accounts[0]
+    payment = next(item for item in account.payments if item.id == "payment-0000")
+    assert payment.check_url is None
+    assert payment.bank_id == ""
+
+    payment_id = _entity_id_for_unique_id(
+        hass, mock_config_entry, LAST_PAYMENT_UNIQUE_ID
+    )
+    assert hass.states.get(payment_id).state == "accepted"
+
+
 @pytest.mark.parametrize(
     ("field", "value", "fragment"),
     [

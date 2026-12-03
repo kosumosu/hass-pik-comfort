@@ -38,6 +38,7 @@ class FakePikCloud:
         "account-0001",
         "premise-0001",
         "building-0001",
+        "payment-0000",
         "payment-0001",
         "receipt-0001",
         "turnover-0001",
