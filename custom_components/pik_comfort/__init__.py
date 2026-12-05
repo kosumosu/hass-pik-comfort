@@ -28,7 +28,10 @@ from custom_components.pik_comfort.api import (
     TicketClassifier,
     get_random_device_name,
 )
-from custom_components.pik_comfort._base import async_register_account_devices
+from custom_components.pik_comfort.devices import (
+    active_device_identifiers,
+    async_register_account_devices,
+)
 from custom_components.pik_comfort.const import (
     ATTR_ACCOUNT_ID,
     ATTR_CLASSIFIER_ID,
@@ -497,15 +500,9 @@ async def async_remove_config_entry_device(
     if info is None:
         return True
 
-    phone_number = config_entry.data.get(CONF_PHONE_NUMBER)
-    active_identifiers = set()
-    for account in info.accounts:
-        active_identifiers.add(account.id)
-        active_identifiers.add(f"{phone_number}|{account.id}")
-        active_identifiers.add(f"{phone_number}|{account.id}|premise")
-        active_identifiers.add(f"{phone_number}|{account.id}|building")
-
-    return identifiers.isdisjoint(active_identifiers)
+    return identifiers.isdisjoint(
+        active_device_identifiers(config_entry, info.accounts)
+    )
 
 
 async def async_unload_entry(
