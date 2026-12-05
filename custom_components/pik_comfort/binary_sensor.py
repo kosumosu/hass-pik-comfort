@@ -98,7 +98,12 @@ async def async_process_update(
 
             if existing_entity is None:
                 new_entities.append(
-                    PikComfortMeterSensor(config_entry, *account_key, *meter_key)
+                    PikComfortMeterSensor(
+                        config_entry,
+                        *account_key,
+                        *meter_key,
+                        meter.meter_type,
+                    )
                 )
 
     await async_apply_entity_changes(hass, platform, new_entities, [])
@@ -132,11 +137,21 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
         account_id: str,
         meter_type: str,
         meter_id: str,
+        meter_type_id: int,
     ) -> None:
         super().__init__(config_entry, account_type, account_id)
 
         self.meter_type: str = meter_type
         self.meter_id: str = meter_id
+        self._meter_type_id: int = meter_type_id
+
+    @property
+    def device_info(self) -> Dict[str, Any]:
+        meter = self.meter_object
+        meter_type_id = (
+            meter.meter_type if meter is not None else self._meter_type_id
+        )
+        return self.meter_device_info(meter_type_id)
 
     @property
     @final
@@ -240,6 +255,7 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
             {
                 "is_auto": meter_object.is_auto,
                 "is_individual": meter_object.is_individual,
+                "meter_type": meter_object.meter_type,
                 "unit_name": meter_object.unit_name,
                 "last_period": meter_object.last_period,
                 "checkup_status": meter_object.recalibration_status,

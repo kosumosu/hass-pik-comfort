@@ -142,8 +142,13 @@ async def async_process_update(
                         break
                 if existing_entity is None:
                     new_entities.append(
-                        PikComfortMeterTariffSensor(config_entry,
-                                                    account.type, account.id, *tariff_key)
+                        PikComfortMeterTariffSensor(
+                            config_entry,
+                            account.type,
+                            account.id,
+                            *tariff_key,
+                            meter.meter_type,
+                        )
                     )
 
     async_reconcile_malformed_meter_issues(
@@ -496,10 +501,20 @@ class PikComfortMeterTariffSensor(BasePikComfortEntity, SensorEntity):
             account_id: str,
             meter_id: str,
             tariff_type: int,
+            meter_type_id: int,
     ) -> None:
         super().__init__(config_entry, account_type, account_id)
         self.meter_id: str = meter_id
         self.tariff_type: int = tariff_type
+        self._meter_type_id: int = meter_type_id
+
+    @property
+    def device_info(self) -> Dict[str, Any]:
+        meter = self.meter_object
+        meter_type_id = (
+            meter.meter_type if meter is not None else self._meter_type_id
+        )
+        return self.meter_device_info(meter_type_id)
 
     @property
     def meter_object(self) -> Optional[PikComfortMeter]:
@@ -643,5 +658,7 @@ class PikComfortMeterTariffSensor(BasePikComfortEntity, SensorEntity):
             "value": tariff.value,
             "user_value": tariff.user_value,
             "user_value_created": tariff.user_value_created,
-            "user_value_updated": tariff.user_value_updated
+            "user_value_updated": tariff.user_value_updated,
+            "is_individual": meter.is_individual,
+            "meter_type": meter.meter_type,
         }

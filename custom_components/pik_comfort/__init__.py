@@ -28,6 +28,7 @@ from custom_components.pik_comfort.api import (
     TicketClassifier,
     get_random_device_name,
 )
+from custom_components.pik_comfort._base import async_register_account_devices
 from custom_components.pik_comfort.const import (
     ATTR_ACCOUNT_ID,
     ATTR_CLASSIFIER_ID,
@@ -438,6 +439,13 @@ async def async_setup_entry(
         coordinator=coordinator,
     )
 
+    # Register account devices before platform entities are added: meter group
+    # devices use their account device as the via device.
+    if api_object.info is not None:
+        async_register_account_devices(
+            hass, config_entry, api_object.info.accounts
+        )
+
     # Forward entry setup to sensor platform
     await hass.config_entries.async_forward_entry_setups(config_entry, SUPPORTED_PLATFORMS)
 
@@ -477,11 +485,17 @@ async def async_remove_config_entry_device(
     """
     phone_number = config_entry.data.get(CONF_PHONE_NUMBER)
     prefix = f"{phone_number}|"
-    account_ids = {
-        identifier[len(prefix):] if identifier.startswith(prefix) else identifier
-        for domain, identifier in device_entry.identifiers
-        if domain == DOMAIN
-    }
+    account_ids = set()
+    for domain, identifier in device_entry.identifiers:
+        if domain != DOMAIN:
+            continue
+        if not identifier.startswith(prefix):
+            account_ids.add(identifier)
+            continue
+        # Account devices are "{phone}|{account_id}"; premise and building
+        # devices add "|premise" or "|building", so the account id is the
+        # second segment.
+        account_ids.add(identifier[len(prefix):].split("|", 1)[0])
     if not account_ids:
         return False
 
