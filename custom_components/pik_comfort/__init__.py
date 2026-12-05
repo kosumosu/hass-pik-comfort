@@ -483,20 +483,12 @@ async def async_remove_config_entry_device(
     account is detached). Such devices can be removed by the user; devices that
     still belong to the account are protected.
     """
-    phone_number = config_entry.data.get(CONF_PHONE_NUMBER)
-    prefix = f"{phone_number}|"
-    account_ids = set()
-    for domain, identifier in device_entry.identifiers:
-        if domain != DOMAIN:
-            continue
-        if not identifier.startswith(prefix):
-            account_ids.add(identifier)
-            continue
-        # Account devices are "{phone}|{account_id}"; premise and building
-        # devices add "|premise" or "|building", so the account id is the
-        # second segment.
-        account_ids.add(identifier[len(prefix):].split("|", 1)[0])
-    if not account_ids:
+    identifiers = {
+        identifier
+        for domain, identifier in device_entry.identifiers
+        if domain == DOMAIN
+    }
+    if not identifiers:
         return False
 
     runtime = getattr(config_entry, "runtime_data", None)
@@ -505,7 +497,15 @@ async def async_remove_config_entry_device(
     if info is None:
         return True
 
-    return not account_ids & {account.id for account in info.accounts}
+    phone_number = config_entry.data.get(CONF_PHONE_NUMBER)
+    active_identifiers = set()
+    for account in info.accounts:
+        active_identifiers.add(account.id)
+        active_identifiers.add(f"{phone_number}|{account.id}")
+        active_identifiers.add(f"{phone_number}|{account.id}|premise")
+        active_identifiers.add(f"{phone_number}|{account.id}|building")
+
+    return identifiers.isdisjoint(active_identifiers)
 
 
 async def async_unload_entry(
