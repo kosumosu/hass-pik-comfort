@@ -301,6 +301,69 @@ async def test_meters_are_split_into_premise_and_building_devices(
 
 
 @pytest.mark.fake_cloud
+async def test_meter_type_change_moves_existing_entities(
+    hass, pik_cloud, mock_config_entry
+):
+    """Existing meter entities follow installation type changes in the cloud."""
+    from homeassistant.helpers import device_registry as dr
+
+    await _setup_entry(hass, mock_config_entry)
+
+    entity_registry = er.async_get(hass)
+    phone_number = mock_config_entry.data[CONF_PHONE_NUMBER]
+    entity_keys = (
+        ("sensor", f"{phone_number}__meter_tariff__meter-0001__1"),
+        ("binary_sensor", f"{phone_number}__meter__meter__meter-0001"),
+    )
+
+    def entity_entry(domain: str, unique_id: str):
+        entity_id = entity_registry.async_get_entity_id(
+            domain, DOMAIN, unique_id
+        )
+        assert entity_id is not None
+        entry = entity_registry.async_get(entity_id)
+        assert entry is not None
+        return entry
+
+    original_entries = {
+        unique_id: entity_entry(domain, unique_id)
+        for domain, unique_id in entity_keys
+    }
+    premise_device_id = next(iter(original_entries.values())).device_id
+    assert premise_device_id is not None
+    assert {
+        entry.device_id for entry in original_entries.values()
+    } == {premise_device_id}
+
+    pik_cloud.account_data["meters"][0].update(
+        {"meter_type": 2, "is_individual": False}
+    )
+    await mock_config_entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    device_registry = dr.async_get(hass)
+    building_device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, f"{phone_number}|account-0001|building"),
+        mock_config_entry.entry_id,
+    )
+    assert building_device is not None
+    for domain, unique_id in entity_keys:
+        moved_entry = entity_entry(domain, unique_id)
+        assert moved_entry.device_id == building_device.id
+        assert moved_entry.entity_id == original_entries[unique_id].entity_id
+        assert moved_entry.unique_id == original_entries[unique_id].unique_id
+
+    pik_cloud.account_data["meters"][0].update(
+        {"meter_type": 1, "is_individual": True}
+    )
+    await mock_config_entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    for domain, unique_id in entity_keys:
+        assert entity_entry(domain, unique_id).device_id == premise_device_id
+
+
+@pytest.mark.fake_cloud
 async def test_premise_device_uses_user_premise_name(
     hass, pik_cloud, mock_config_entry
 ):
