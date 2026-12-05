@@ -9,6 +9,7 @@ from homeassistant.helpers import entity_platform
 
 from custom_components.pik_comfort._base import (
     BasePikComfortEntity,
+    BasePikComfortMeterEntity,
     async_apply_entity_changes,
     async_setup_entry_for_platforms,
 )
@@ -132,6 +133,14 @@ async def async_process_update(
                 and unit_details(meter.unit_name) is None
             ):
                 unknown_unit_meters.append(meter)
+
+            for entity in tariff_entities:
+                if (
+                    entity.account_type,
+                    entity.account_id,
+                    entity.meter_id,
+                ) == (*account_key, meter.id):
+                    entity.async_reconcile_device()
 
             for tariff in meter.tariffs:
                 tariff_key = (meter.id, tariff.type)
@@ -493,7 +502,7 @@ class PikComfortLastReceiptSensor(BasePikComfortEntity, SensorEntity):
         }
 
 
-class PikComfortMeterTariffSensor(BasePikComfortEntity, SensorEntity):
+class PikComfortMeterTariffSensor(BasePikComfortMeterEntity, SensorEntity):
     def __init__(
             self,
             config_entry: PikComfortConfigEntry,
@@ -503,18 +512,11 @@ class PikComfortMeterTariffSensor(BasePikComfortEntity, SensorEntity):
             tariff_type: int,
             meter_type_id: int,
     ) -> None:
-        super().__init__(config_entry, account_type, account_id)
+        super().__init__(
+            config_entry, account_type, account_id, meter_type_id
+        )
         self.meter_id: str = meter_id
         self.tariff_type: int = tariff_type
-        self._meter_type_id: int = meter_type_id
-
-    @property
-    def device_info(self) -> Dict[str, Any]:
-        meter = self.meter_object
-        meter_type_id = (
-            meter.meter_type if meter is not None else self._meter_type_id
-        )
-        return self.meter_device_info(meter_type_id)
 
     @property
     def meter_object(self) -> Optional[PikComfortMeter]:

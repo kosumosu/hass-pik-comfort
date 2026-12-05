@@ -10,7 +10,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_platform
 
 from custom_components.pik_comfort._base import (
-    BasePikComfortEntity,
+    BasePikComfortMeterEntity,
     async_apply_entity_changes,
     async_setup_entry_for_platforms,
 )
@@ -105,6 +105,8 @@ async def async_process_update(
                         meter.meter_type,
                     )
                 )
+            else:
+                existing_entity.async_reconcile_device()
 
     await async_apply_entity_changes(hass, platform, new_entities, [])
 
@@ -127,7 +129,7 @@ async def async_setup_entry(
     return True
 
 
-class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
+class PikComfortMeterSensor(BasePikComfortMeterEntity, BinarySensorEntity):
     _attr_translation_key = "meter"
 
     def __init__(
@@ -139,19 +141,12 @@ class PikComfortMeterSensor(BasePikComfortEntity, BinarySensorEntity):
         meter_id: str,
         meter_type_id: int,
     ) -> None:
-        super().__init__(config_entry, account_type, account_id)
+        super().__init__(
+            config_entry, account_type, account_id, meter_type_id
+        )
 
         self.meter_type: str = meter_type
         self.meter_id: str = meter_id
-        self._meter_type_id: int = meter_type_id
-
-    @property
-    def device_info(self) -> Dict[str, Any]:
-        meter = self.meter_object
-        meter_type_id = (
-            meter.meter_type if meter is not None else self._meter_type_id
-        )
-        return self.meter_device_info(meter_type_id)
 
     @property
     @final

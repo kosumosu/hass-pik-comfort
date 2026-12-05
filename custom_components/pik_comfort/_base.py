@@ -6,7 +6,11 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, Optional
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import device_registry as dr, entity_platform
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_platform,
+    entity_registry as er,
+)
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 
@@ -20,6 +24,7 @@ from custom_components.pik_comfort.api import (
     MeterFailure,
     PikComfortAPI,
     PikComfortAccount,
+    PikComfortMeter,
     TicketFailure,
 )
 from custom_components.pik_comfort.coordinator import PikComfortCoordinator
@@ -271,6 +276,55 @@ class BasePikComfortEntity(CoordinatorEntity[PikComfortCoordinator], ABC):
         registered = entities.get(self.__class__)
         if registered is not None and self in registered:
             registered.remove(self)
+
+
+class BasePikComfortMeterEntity(BasePikComfortEntity, ABC):
+    """Base entity that belongs to its meter's premise or building device."""
+
+    def __init__(
+        self,
+        config_entry: PikComfortConfigEntry,
+        account_type: str,
+        account_id: str,
+        meter_type_id: int,
+    ) -> None:
+        super().__init__(config_entry, account_type, account_id)
+        self._meter_type_id: int = meter_type_id
+
+    @property
+    @abstractmethod
+    def meter_object(self) -> Optional[PikComfortMeter]:
+        """Return the current cloud object for this meter."""
+        raise NotImplementedError
+
+    @property
+    def device_info(self) -> Dict[str, Any]:
+        meter = self.meter_object
+        meter_type_id = (
+            meter.meter_type if meter is not None else self._meter_type_id
+        )
+        return self.meter_device_info(meter_type_id)
+
+    @callback
+    def async_reconcile_device(self) -> None:
+        """Move a registered entity if the cloud changed its meter type."""
+        meter = self.meter_object
+        if meter is None or meter.meter_type == self._meter_type_id:
+            return
+
+        registry_entry = self.registry_entry
+        if registry_entry is None:
+            return
+
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self._config_entry.entry_id,
+            **self.meter_device_info(meter.meter_type),
+        )
+        if registry_entry.device_id != device.id:
+            er.async_get(self.hass).async_update_entity(
+                self.entity_id, device_id=device.id
+            )
+        self._meter_type_id = meter.meter_type
 
 
 async def async_apply_entity_changes(
