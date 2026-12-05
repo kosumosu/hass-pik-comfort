@@ -128,14 +128,28 @@ async def test_different_phones_get_separate_devices(
             device_registry, entry.entry_id
         )
     ]
-    assert len({device.id for device in devices}) == 2
+    assert len({device.id for device in devices}) == 4
     assert {device.name for device in devices} == {
-        "№ 000000001",
-        f"№ {other_phone}",
+        "Лицевой счёт 000000001",
+        f"Лицевой счёт {other_phone}",
+        "Квартира 1",
     }
     assert {tuple(device.identifiers) for device in devices} == {
         ((DOMAIN, f"{mock_config_entry.data[CONF_PHONE_NUMBER]}|account-0001"),),
         ((DOMAIN, f"{other_phone}|account-0001-{other_phone}"),),
+        (
+            (
+                DOMAIN,
+                f"{mock_config_entry.data[CONF_PHONE_NUMBER]}"
+                "|account-0001|premise",
+            ),
+        ),
+        (
+            (
+                DOMAIN,
+                f"{other_phone}|account-0001-{other_phone}|premise",
+            ),
+        ),
     }
 
     registry = er.async_get(hass)
@@ -147,6 +161,170 @@ async def test_different_phones_get_separate_devices(
     assert len(entities) == 10
     assert len({entity.unique_id for entity in entities}) == 10
     assert len({entity.entity_id for entity in entities}) == 10
+
+
+def _copy_meter(meter: dict, **changes) -> dict:
+    """Return a meter fixture copy with the given fields replaced."""
+    result = dict(meter)
+    result.update(changes)
+    return result
+
+
+@pytest.mark.fake_cloud
+async def test_meters_are_split_into_premise_and_building_devices(
+    hass, pik_cloud, mock_config_entry
+):
+    """Meter type decides between the premise and the building device."""
+    from homeassistant.helpers import device_registry as dr
+
+    from tests.fake_cloud import FakePikCloud
+
+    base_meter = pik_cloud.account_data["meters"][0]
+    pik_cloud.account_data["meters"].extend(
+        [
+            _copy_meter(
+                base_meter,
+                _uid="meter-0002",
+                factory_number="00000002",
+                resource_type=3,
+                meter_type=2,
+                is_individual=False,
+                is_auto=True,
+                has_user_readings=False,
+                unit_name="кВт⋅ч",
+                tariffs=[{"type": 1, "value": 10.0, "previous_value": 5.0}],
+            ),
+            _copy_meter(
+                base_meter,
+                _uid="meter-0003",
+                factory_number="00000003",
+                meter_type=3,
+                is_individual=False,
+                tariffs=[{"type": 1, "value": 7.0, "previous_value": 5.0}],
+            ),
+        ]
+    )
+
+    await _setup_entry(hass, mock_config_entry)
+
+    device_registry = dr.async_get(hass)
+    devices = dr.async_entries_for_config_entry(
+        device_registry, mock_config_entry.entry_id
+    )
+    by_identifier = {
+        next(iter(device.identifiers))[1]: device for device in devices
+    }
+
+    account_id = f"{FakePikCloud.PHONE}|account-0001"
+    premise_id = f"{account_id}|premise"
+    building_id = f"{account_id}|building"
+    account_device = by_identifier[account_id]
+    premise_device = by_identifier[premise_id]
+    building_device = by_identifier[building_id]
+
+    assert account_device.name == "Лицевой счёт 000000001"
+    assert premise_device.name == "Квартира 1"
+    assert building_device.name == "Дом"
+    assert premise_device.model == "Premise"
+    assert building_device.model == "Building"
+    assert premise_device.area_id == account_device.area_id
+    assert premise_device.area_id != building_device.area_id
+    assert premise_device.via_device_id == account_device.id
+    assert building_device.via_device_id == account_device.id
+
+    entity_registry = er.async_get(hass)
+
+    def device_for(domain: str, unique_id: str) -> str | None:
+        entity_id = entity_registry.async_get_entity_id(
+            domain, DOMAIN, unique_id
+        )
+        assert entity_id is not None
+        return entity_registry.async_get(entity_id).device_id
+
+    prefix = FakePikCloud.PHONE
+    # Type 1 and type 3 belong to the premise, type 2 to the building.
+    for meter_id in ("meter-0001", "meter-0003"):
+        assert (
+            device_for("sensor", f"{prefix}__meter_tariff__{meter_id}__1")
+            == premise_device.id
+        )
+        assert (
+            device_for(
+                "binary_sensor", f"{prefix}__meter__meter__{meter_id}"
+            )
+            == premise_device.id
+        )
+    assert (
+        device_for("sensor", f"{prefix}__meter_tariff__meter-0002__1")
+        == building_device.id
+    )
+    assert (
+        device_for("binary_sensor", f"{prefix}__meter__meter__meter-0002")
+        == building_device.id
+    )
+
+    states = {
+        unique_id: hass.states.get(
+            entity_registry.async_get_entity_id(
+                "sensor" if "tariff" in unique_id else "binary_sensor",
+                DOMAIN,
+                unique_id,
+            )
+        )
+        for unique_id in (
+            f"{prefix}__meter_tariff__meter-0002__1",
+            f"{prefix}__meter_tariff__meter-0003__1",
+            f"{prefix}__meter__meter__meter-0002",
+            f"{prefix}__meter__meter__meter-0003",
+        )
+    }
+    assert states[f"{prefix}__meter_tariff__meter-0002__1"].attributes[
+        "meter_type"
+    ] == 2
+    assert states[f"{prefix}__meter_tariff__meter-0003__1"].attributes[
+        "meter_type"
+    ] == 3
+    assert states[f"{prefix}__meter__meter__meter-0002"].attributes[
+        "meter_type"
+    ] == 2
+    assert states[f"{prefix}__meter__meter__meter-0003"].attributes[
+        "meter_type"
+    ] == 3
+    assert (
+        states[f"{prefix}__meter__meter__meter-0003"].attributes[
+            "is_individual"
+        ]
+        is False
+    )
+    for state in states.values():
+        assert "meter_group" not in state.attributes
+
+
+@pytest.mark.fake_cloud
+async def test_premise_device_uses_user_premise_name(
+    hass, pik_cloud, mock_config_entry
+):
+    """A user-defined premise name wins over the generated one."""
+    from homeassistant.helpers import device_registry as dr
+
+    from tests.fake_cloud import FakePikCloud
+
+    pik_cloud.account_data["premise"]["user_premise_name"] = "Моя квартира"
+
+    await _setup_entry(hass, mock_config_entry)
+
+    device_registry = dr.async_get(hass)
+    devices = dr.async_entries_for_config_entry(
+        device_registry, mock_config_entry.entry_id
+    )
+    premise_device = next(
+        device
+        for device in devices
+        if device.identifiers
+        == {(DOMAIN, f"{FakePikCloud.PHONE}|account-0001|premise")}
+    )
+
+    assert premise_device.name == "Моя квартира"
 
 
 @pytest.mark.fake_cloud
@@ -375,8 +553,14 @@ async def test_stale_devices_can_be_removed(hass, pik_cloud, mock_config_entry):
     await _setup_entry(hass, mock_config_entry)
 
     registry = dr.async_get(hass)
-    [current_device] = dr.async_entries_for_config_entry(
+    devices = dr.async_entries_for_config_entry(
         registry, mock_config_entry.entry_id
+    )
+    account_device = next(
+        device for device in devices if device.model == "Account"
+    )
+    premise_device = next(
+        device for device in devices if device.model == "Premise"
     )
     stale_device = registry.async_get_or_create(
         config_entry_id=mock_config_entry.entry_id,
@@ -384,7 +568,10 @@ async def test_stale_devices_can_be_removed(hass, pik_cloud, mock_config_entry):
     )
 
     assert not await async_remove_config_entry_device(
-        hass, mock_config_entry, current_device
+        hass, mock_config_entry, account_device
+    )
+    assert not await async_remove_config_entry_device(
+        hass, mock_config_entry, premise_device
     )
     assert await async_remove_config_entry_device(
         hass, mock_config_entry, stale_device

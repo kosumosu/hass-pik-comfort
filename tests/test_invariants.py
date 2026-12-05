@@ -38,36 +38,60 @@ ENTITY_SERVICE_FIELDS = frozenset(
 )
 
 EXPECTED_ENTITIES = {
-    "sensor.test_city_test_street_1_no_000000001_last_payment_000000001": (
+    "sensor.test_city_test_street_1_kv_1_litsevoi_schet_000000001_last_payment_000000001": (
         "79990000000__last_payment__account__account-0001",
         "pik_comfort",
     ),
-    "sensor.test_city_test_street_1_no_000000001_last_receipt_000000001": (
+    "sensor.test_city_test_street_1_kv_1_litsevoi_schet_000000001_last_receipt_000000001": (
         "79990000000__last_receipt__account__account-0001",
         "pik_comfort",
     ),
-    "sensor.test_city_test_street_1_no_000000001_ticket_not_1": (
+    "sensor.test_city_test_street_1_kv_1_litsevoi_schet_000000001_ticket_not_1": (
         "79990000000__ticket__ticket__ticket-0001",
         "pik_comfort",
     ),
-    "sensor.test_city_test_street_1_no_000000001_cold_water_00000001": (
+    "sensor.test_city_test_street_1_kv_1_kvartira_1_cold_water_00000001": (
         "79990000000__meter_tariff__meter-0001__1",
         "pik_comfort",
     ),
-    "binary_sensor.test_city_test_street_1_no_000000001_no_00000001_cold_water": (
+    "binary_sensor.test_city_test_street_1_kv_1_kvartira_1_no_00000001_cold_water": (
         "79990000000__meter__meter__meter-0001",
+        "pik_comfort",
+    ),
+    "sensor.test_city_test_street_1_dom_electricity_00000002_day": (
+        "79990000000__meter_tariff__meter-0002__1",
+        "pik_comfort",
+    ),
+    "binary_sensor.test_city_test_street_1_dom_no_00000002_electricity": (
+        "79990000000__meter__meter__meter-0002",
         "pik_comfort",
     ),
 }
 
 EXPECTED_DEVICES = [
     {
-        "name": "№ 000000001",
+        "name": "Дом",
+        "identifiers": [
+            ["pik_comfort", "79990000000|account-0001|building"]
+        ],
+        "manufacturer": "PIK Comfort",
+        "model": "Building",
+        "area": "Test City, Test Street, 1",
+    },
+    {
+        "name": "Квартира 1",
+        "identifiers": [["pik_comfort", "79990000000|account-0001|premise"]],
+        "manufacturer": "PIK Comfort",
+        "model": "Premise",
+        "area": "Test City, Test Street, 1, кв. 1",
+    },
+    {
+        "name": "Лицевой счёт 000000001",
         "identifiers": [["pik_comfort", "79990000000|account-0001"]],
         "manufacturer": "PIK Comfort",
         "model": "Account",
-        "area": "Test City, Test Street, 1",
-    }
+        "area": "Test City, Test Street, 1, кв. 1",
+    },
 ]
 
 EXPECTED_SERVICES = {
@@ -165,6 +189,20 @@ def _snapshot(hass, entry) -> dict[str, Any]:
 @pytest.mark.fake_cloud
 async def test_public_contract(hass, pik_cloud, mock_config_entry):
     """Entity ids, unique ids, devices and service fields stay unchanged."""
+    building_meter = dict(pik_cloud.account_data["meters"][0])
+    building_meter.update(
+        {
+            "_uid": "meter-0002",
+            "factory_number": "00000002",
+            "resource_type": 3,
+            "meter_type": 2,
+            "is_individual": False,
+            "unit_name": "кВт⋅ч",
+            "tariffs": [{"type": 1, "value": 10.0}],
+        }
+    )
+    pik_cloud.account_data["meters"].append(building_meter)
+
     await _setup_entry(hass, mock_config_entry)
 
     assert _snapshot(hass, mock_config_entry) == {

@@ -2,7 +2,7 @@
   "_uid": "account-0001",
   "_type": "account",
   "banned": false,
-  "address": "Test City, Test Street, 1",
+  "address": "Test City, Test Street, 1, кв. 1",
   "premise_number": "1",
   "has_account_number": true,
   "import_id": "import-account-0001",
@@ -38,28 +38,28 @@
     "_uid": "premise-0001",
     "_type": "premise",
     "number": "1",
-    "address": "Test City, Test Street, 1",
+    "address": "Test City, Test Street, 1, кв. 1",
     "building": "1",
-    "type": 1,
+    "type": 2,
     "common_space": 100.0,
     "living_space": 50.0,
     "nonliving_space": 10.0,
     "pay_space": 50.0,
-    "user_premise_name": "Test premise",
+    "user_premise_name": null,
     "address_formats": {
-      "all": "Test City, Test Street, 1",
+      "all": "Test City, Test Street, 1, кв. 1",
       "street_only": "Test Street",
-      "finishing_with_village": "Test City, Test Street, 1",
-      "finishing_with_street": "Test Street, 1",
-      "starting_with_street": "Test Street, 1, Test City"
+      "finishing_with_village": "Test City, Test Street, 1, кв. 1",
+      "finishing_with_street": "Test Street, 1, кв. 1",
+      "starting_with_street": "Test Street, 1, кв. 1, Test City"
     }
   },
   "address_formats": {
-    "all": "Test City, Test Street, 1",
+    "all": "Test City, Test Street, 1, кв. 1",
     "street_only": "Test Street",
-    "finishing_with_village": "Test City, Test Street, 1",
-    "finishing_with_street": "Test Street, 1",
-    "starting_with_street": "Test Street, 1, Test City"
+    "finishing_with_village": "Test City, Test Street, 1, кв. 1",
+    "finishing_with_street": "Test Street, 1, кв. 1",
+    "starting_with_street": "Test Street, 1, кв. 1, Test City"
   },
   "building": {
     "_uid": "building-0001",
