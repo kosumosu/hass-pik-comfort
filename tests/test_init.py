@@ -566,6 +566,13 @@ async def test_stale_devices_can_be_removed(hass, pik_cloud, mock_config_entry):
         config_entry_id=mock_config_entry.entry_id,
         identifiers={(DOMAIN, "account-9999")},
     )
+    phone_number = mock_config_entry.data[CONF_PHONE_NUMBER]
+    legacy_group_device = registry.async_get_or_create(
+        config_entry_id=mock_config_entry.entry_id,
+        identifiers={
+            (DOMAIN, f"{phone_number}|account-0001|meters|individual")
+        },
+    )
 
     assert not await async_remove_config_entry_device(
         hass, mock_config_entry, account_device
@@ -575,6 +582,9 @@ async def test_stale_devices_can_be_removed(hass, pik_cloud, mock_config_entry):
     )
     assert await async_remove_config_entry_device(
         hass, mock_config_entry, stale_device
+    )
+    assert await async_remove_config_entry_device(
+        hass, mock_config_entry, legacy_group_device
     )
 
 
