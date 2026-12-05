@@ -636,6 +636,10 @@ async def test_stale_devices_can_be_removed(hass, pik_cloud, mock_config_entry):
             (DOMAIN, f"{phone_number}|account-0001|meters|individual")
         },
     )
+    empty_building_device = registry.async_get_or_create(
+        config_entry_id=mock_config_entry.entry_id,
+        identifiers={(DOMAIN, f"{phone_number}|account-0001|building")},
+    )
 
     assert not await async_remove_config_entry_device(
         hass, mock_config_entry, account_device
@@ -648,6 +652,105 @@ async def test_stale_devices_can_be_removed(hass, pik_cloud, mock_config_entry):
     )
     assert await async_remove_config_entry_device(
         hass, mock_config_entry, legacy_group_device
+    )
+    assert await async_remove_config_entry_device(
+        hass, mock_config_entry, empty_building_device
+    )
+
+
+@pytest.mark.fake_cloud
+async def test_building_device_can_be_removed_after_its_meter_disappears(
+    hass, pik_cloud, mock_config_entry
+):
+    """A child device is active only while its meter category is present."""
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.pik_comfort import async_remove_config_entry_device
+
+    pik_cloud.account_data["meters"].append(
+        _copy_meter(
+            pik_cloud.account_data["meters"][0],
+            _uid="meter-0002",
+            factory_number="00000002",
+            meter_type=2,
+            is_individual=False,
+        )
+    )
+    await _setup_entry(hass, mock_config_entry)
+
+    phone_number = mock_config_entry.data[CONF_PHONE_NUMBER]
+    registry = dr.async_get(hass)
+
+    def device_by_role(role: str):
+        device = registry.async_get_device_by_identifier(
+            (DOMAIN, f"{phone_number}|account-0001|{role}"),
+            mock_config_entry.entry_id,
+        )
+        assert device is not None
+        return device
+
+    building_device = device_by_role("building")
+    premise_device = device_by_role("premise")
+    assert not await async_remove_config_entry_device(
+        hass, mock_config_entry, building_device
+    )
+
+    pik_cloud.account_data["meters"] = [
+        meter
+        for meter in pik_cloud.account_data["meters"]
+        if meter["_uid"] != "meter-0002"
+    ]
+    await mock_config_entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert await async_remove_config_entry_device(
+        hass, mock_config_entry, building_device
+    )
+    assert not await async_remove_config_entry_device(
+        hass, mock_config_entry, premise_device
+    )
+
+
+@pytest.mark.fake_cloud
+async def test_incomplete_meter_response_keeps_building_device_protected(
+    hass, pik_cloud, mock_config_entry
+):
+    """A malformed item cannot make an existing building device stale."""
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.pik_comfort import async_remove_config_entry_device
+
+    pik_cloud.account_data["meters"].append(
+        _copy_meter(
+            pik_cloud.account_data["meters"][0],
+            _uid="meter-0002",
+            factory_number="00000002",
+            meter_type=2,
+            is_individual=False,
+        )
+    )
+    await _setup_entry(hass, mock_config_entry)
+
+    pik_cloud.account_data["meters"] = [
+        pik_cloud.account_data["meters"][0],
+        {"_uid": "malformed-meter"},
+    ]
+    await mock_config_entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    account = mock_config_entry.runtime_data.api_object.info.accounts[0]
+    assert {meter.id for meter in account.meters} == {
+        "meter-0001",
+        "meter-0002",
+    }
+    phone_number = mock_config_entry.data[CONF_PHONE_NUMBER]
+    building_device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, f"{phone_number}|account-0001|building"),
+        mock_config_entry.entry_id,
+    )
+    assert building_device is not None
+    assert not await async_remove_config_entry_device(
+        hass, mock_config_entry, building_device
     )
 
 
